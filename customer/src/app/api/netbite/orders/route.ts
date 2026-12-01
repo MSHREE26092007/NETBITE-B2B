@@ -1,0 +1,183 @@
+import { NextRequest, NextResponse } from "next/server";
+import { createServiceClient } from "@/lib/supabase/admin";
+import { createServerSupabase } from "@/lib/supabase/server";
+import { setOrderAccessCookie, isSameOriginMutation } from "@/lib/order-access";
+import { normalizeIndianPhone } from "@/lib/phone";
+import { calcCourierFee, calcZoneDistanceKm, NETBITE_FLAT_PLATFORM_FEE } from "@/lib/netbite-data";
+
+type RequestedItem = {
+  menu_item_id?: string;
+  quantity?: number;
+};
+
+export async function POST(req: NextRequest) {
+  try {
+    if (!isSameOriginMutation(req)) {
+      return NextResponse.json({ error: "Cross-origin request rejected" }, { status: 403 });
+    }
+
+    const body = await req.json() as {
+      restaurant_id?: string;
+      customer_name?: string;
+      customer_phone?: string;
+      delivery_address?: string;
+      items?: RequestedItem[];
+      customer_lat?: number;
+      customer_lng?: number;
+      payment_method?: "upi_delivery" | "cod";
+    };
+    const phone = normalizeIndianPhone(body.customer_phone ?? "");
+    if (
+      !body.restaurant_id ||
+      typeof body.customer_name !== "string" ||
+      body.customer_name.trim().length < 2 ||
+      body.customer_name.trim().length > 80 ||
+      !phone ||
+      typeof body.delivery_address !== "string" ||
+      body.delivery_address.trim().length < 5 ||
+      body.delivery_address.length > 500 ||
+      !Array.isArray(body.items) ||
+      body.items.length === 0 ||
+      body.items.length > 50 ||
+      !Number.isFinite(body.customer_lat) ||
+      !Number.isFinite(body.customer_lng) ||
+      Math.abs(body.customer_lat!) > 90 ||
+      Math.abs(body.customer_lng!) > 180 ||
+      (body.payment_method !== "upi_delivery" && body.payment_method !== "cod")
+    ) {
+      return NextResponse.json({ error: "Invalid order details" }, { status: 400 });
+    }
+
+    const service = createServiceClient();
+    const { data: restaurant, error: restaurantError } = await service
+      .from("restaurants")
+      .select("id, name, is_open, lat, lng")
+      .eq("id", body.restaurant_id)
+      .maybeSingle();
+    if (restaurantError) throw restaurantError;
+    if (!restaurant || !restaurant.is_open) {
+      return NextResponse.json({ error: "Restaurant is unavailable" }, { status: 404 });
+    }
+
+    const requestedIds = body.items.map((item) => item.menu_item_id);
+    if (
+      requestedIds.some((id) => typeof id !== "string") ||
+      body.items.some(
+        (item) =>
+          !Number.isInteger(item.quantity) ||
+          item.quantity! < 1 ||
+          item.quantity! > 20
+      )
+    ) {
+      return NextResponse.json({ error: "Invalid order items" }, { status: 400 });
+    }
+    const { data: menuItems, error: menuError } = await service
+      .from("menu_items")
+      .select("id, restaurant_id, name, offline_price, is_veg, is_available")
+      .eq("restaurant_id", body.restaurant_id)
+      .in("id", requestedIds as string[]);
+    if (menuError) throw menuError;
+
+    const menuById = new Map((menuItems ?? []).map((item) => [item.id, item]));
+    const pricedItems = body.items.map((item) => {
+      const menuItem = menuById.get(item.menu_item_id!);
+      if (!menuItem || !menuItem.is_available) return null;
+      return {
+        menu_item_id: menuItem.id,
+        name: menuItem.name,
+        offline_price: Number(menuItem.offline_price),
+        quantity: item.quantity!,
+        is_veg: Boolean(menuItem.is_veg),
+      };
+    });
+    if (pricedItems.some((item) => item === null)) {
+      return NextResponse.json({ error: "A menu item is unavailable" }, { status: 409 });
+    }
+
+    const items = pricedItems.filter((item): item is NonNullable<typeof item> => item !== null);
+    const foodTotal = items.reduce((total, item) => total + item.offline_price * item.quantity, 0);
+    const distance = calcZoneDistanceKm(
+      restaurant.lat,
+      restaurant.lng,
+      body.customer_lat!,
+      body.customer_lng!
+    );
+    const deliveryFee = calcCourierFee(distance);
+    const grandTotal = foodTotal + NETBITE_FLAT_PLATFORM_FEE + deliveryFee;
+
+    const serverSupabase = await createServerSupabase();
+    const { data: authData } = serverSupabase
+      ? await serverSupabase.auth.getUser()
+      : { data: { user: null } };
+    let customerId: string | null = null;
+    if (authData.user) {
+      const { data: profile, error: profileError } = await service
+        .from("users")
+        .select("id")
+        .eq("auth_id", authData.user.id)
+        .maybeSingle();
+      if (profile) {
+        customerId = profile.id;
+      } else if (!profileError) {
+        const { data: createdProfile, error: profileCreateError } = await service
+          .from("users")
+          .upsert(
+            {
+              id: authData.user.id,
+              auth_id: authData.user.id,
+              name: String(authData.user.user_metadata?.full_name ?? body.customer_name).slice(0, 80),
+              phone,
+              role: "customer",
+              saved_addresses: [],
+            },
+            { onConflict: "id" }
+          )
+          .select("id")
+          .single();
+        if (profileCreateError) throw profileCreateError;
+        customerId = createdProfile.id;
+      } else {
+        customerId = authData.user.id;
+      }
+    }
+
+    const { data: savedOrder, error: insertError } = await service
+      .from("orders")
+      .insert({
+        restaurant_id: body.restaurant_id,
+        customer_id: customerId,
+        customer_name: body.customer_name.trim(),
+        customer_phone: phone,
+        delivery_address: body.delivery_address.trim(),
+        items,
+        food_total: foodTotal,
+        item_total: foodTotal,
+        gst_amount: 0,
+        delivery_fee: deliveryFee,
+        platform_fee: NETBITE_FLAT_PLATFORM_FEE,
+        grand_total: grandTotal,
+        status: "new",
+        order_status: "ORDER_PLACED",
+        payment_status: "pending",
+        drop_address: {
+          line1: body.delivery_address.trim(),
+          area: "",
+          city: "Chennai",
+          lat: body.customer_lat,
+          lng: body.customer_lng,
+        },
+        customer_lat: body.customer_lat,
+        customer_lng: body.customer_lng,
+        payment_method: body.payment_method,
+      })
+      .select("id, restaurant_id, customer_name, customer_phone, delivery_address, items, food_total, platform_fee, grand_total, status, created_at")
+      .single();
+    if (insertError) throw insertError;
+
+    await setOrderAccessCookie(savedOrder.id);
+    return NextResponse.json({ order: savedOrder });
+  } catch (error) {
+    console.error("[netbite/orders] failed to create order:", error);
+    return NextResponse.json({ error: "Could not create order" }, { status: 500 });
+  }
+}

@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#ff6a14" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>BondaBites — Make My Own Snack</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
+  <link rel="apple-touch-icon" href="./icon-192.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,600;0,700;1,600;1,700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Header -->
+    <header class="top-bar">
+      <button id="btn-back" class="icon-btn" aria-label="Go back">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+      </button>
+
+      <button id="btn-brand" class="brand-title" type="button">
+        <span id="header-title-text">BondaBites</span>
+      </button>
+
+      <div class="header-right">
+        <span id="order-number-pill" class="order-pill hidden">Order No. <strong id="order-number-val">357</strong></span>
+        <button id="btn-cart-nav" class="cart-btn" type="button" aria-label="Open Cart">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg>
+          <span id="cart-badge" class="cart-badge">0</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- SCREEN 1: BUILD SCREEN -->
+    <section id="screen-build" class="screen active" aria-label="Build Your Bonda">
+      <div class="build-layout">
+        <!-- Left Column on Desktop (Controls) / Bottom on Mobile -->
+        <div class="build-controls-col">
+          <div class="build-heading-row">
+            <div>
+              <h1 class="hero-title">
+                Make My Own<br />
+                <span class="accent-italic">BondaBites</span>
+              </h1>
+            </div>
+            <div class="size-toggle" role="group" aria-label="Select bonda size">
+              <button type="button" class="size-pill" data-size="S">S <small>₹25</small></button>
+              <button type="button" class="size-pill active" data-size="M">M <small>₹29</small></button>
+              <button type="button" class="size-pill" data-size="L">L <small>₹35</small></button>
+            </div>
+          </div>
+
+          <!-- 4 Ingredients -->
+          <div class="option-section">
+            <div class="section-header-line">
+              <h2 class="section-title">Your Bonda Ingredients</h2>
+              <span class="line-rule"></span>
+            </div>
+            <div class="circle-grid grid-4" id="ingredients-grid"></div>
+          </div>
+
+          <!-- 5 Add-ons on Plate -->
+          <div class="option-section">
+            <div class="section-header-line">
+              <h2 class="section-title">Vadai, Bajji &amp; Chutney</h2>
+              <span class="line-rule"></span>
+            </div>
+            <p class="section-subtitle">Add them around your bonda, anytime</p>
+            <div class="circle-grid grid-5" id="addons-grid"></div>
+          </div>
+
+          <!-- Desktop CTA copy / Mobile uses sticky footer or inline -->
+          <div class="build-cta-wrap">
+            <button id="btn-fry-or-add" class="primary-cta" type="button">
+              <span class="cta-left">
+                <span id="cta-icon" class="cta-flame-icon">🔥</span>
+                <span id="cta-label">Fry Bonda</span>
+              </span>
+              <span class="cta-prices">
+                <span id="cta-addons-chip" class="cta-subprice hidden">+₹0</span>
+                <span id="cta-total-price" class="cta-mainprice">₹29</span>
+              </span>
+            </button>
+            <button id="btn-reset-raw" class="ghost-reset-btn hidden" type="button">
+              ↺ Adjust batter before frying
+            </button>
+          </div>
+        </div>
+
+        <!-- Right Column on Desktop (Live Interactive Plate) / Top on Mobile -->
+        <div class="build-stage-col">
+          <div class="plate-stage" id="plate-stage">
+            <div class="plate-glow"></div>
+            <div class="plate-wrapper" id="plate-wrapper">
+              <img src="./plate-empty-trans.png" alt="Clay plate with banana leaf" class="plate-base" />
+
+              <!-- Add-ons layered around the plate -->
+              <img id="plate-layer-vadai" src="./plate-vadai.png" alt="Medu Vadai" class="plate-addon addon-pos-vadai hidden-item" />
+              <img id="plate-layer-bajji" src="./plate-bajji.png" alt="Mirchi Bajji" class="plate-addon addon-pos-bajji hidden-item" />
+
+              <div class="chutney-bowls-row">
+                <div id="plate-layer-coconut" class="chutney-bowl-wrap hidden-item">
+                  <img src="./plate-chutney-coconut.png" alt="Coconut chutney" />
+                </div>
+                <div id="plate-layer-mint" class="chutney-bowl-wrap hidden-item">
+                  <img src="./plate-chutney-mint.png" alt="Mint chutney" />
+                </div>
+                <div id="plate-layer-tomato" class="chutney-bowl-wrap hidden-item">
+                  <img src="./plate-chutney-tomato.png" alt="Tomato chutney" />
+                </div>
+              </div>
+
+              <!-- Center Bonda (Raw -> Frying Flames -> Fried) -->
+              <div id="bonda-center-wrap" class="bonda-center-wrap size-M is-empty">
+                <div id="batter-base-blob" class="batter-base-blob"></div>
+                <img id="img-raw-bonda" src="./raw-bonda.png" alt="Raw bonda dough" class="bonda-img raw" />
+                <img id="img-fried-bonda" src="./fried-bonda.png" alt="Crispy golden fried bonda" class="bonda-img fried" />
+
+                <!-- Ingredient visual sprinkle dots inside dough -->
+                <div id="ingredient-sprinkles" class="ingredient-sprinkles"></div>
+
+                <!-- Flame & Steam Effects -->
+                <div id="flame-overlay" class="flame-overlay" aria-hidden="true">
+                  <div class="flame f1"></div>
+                  <div class="flame f2"></div>
+                  <div class="flame f3"></div>
+                  <div class="flame f4"></div>
+                  <div class="ember-glow"></div>
+                </div>
+
+                <div id="steam-overlay" class="steam-overlay" aria-hidden="true">
+                  <span class="steam s1"></span>
+                  <span class="steam s2"></span>
+                  <span class="steam s3"></span>
+                </div>
+              </div>
+
+              <!-- Dynamic Pour / Drop Animation Layer -->
+              <div id="pour-fx-layer" class="pour-fx-layer" aria-hidden="true"></div>
+            </div>
+
+            <p id="plate-status-hint" class="plate-hint">
+              Tap ingredients below to build your bonda on the banana leaf
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SCREEN 2: CART SCREEN -->
+    <section id="screen-cart" class="screen" aria-label="Your Cart">
+      <div class="cart-layout">
+        <div class="cart-left-col">
+          <!-- Main Bonda Item Card -->
+          <div class="cart-item-card" id="cart-main-card">
+            <div class="cart-thumb-wrap">
+              <img id="cart-bonda-img" src="./fried-bonda.png" alt="Configured BondaBites" class="cart-thumb" />
+            </div>
+            <div class="cart-item-info">
+              <h2 id="cart-bonda-title" class="cart-item-title">My BondaBites - Medium</h2>
+              <p id="cart-bonda-desc" class="cart-item-sub">Maida, onion, green chilli, cumin</p>
+              <div class="cart-item-bottom">
+                <span id="cart-bonda-unit-price" class="cart-item-price">₹52</span>
+                <div class="qty-stepper">
+                  <button id="qty-minus" type="button" aria-label="Decrease quantity">−</button>
+                  <span id="qty-value">1</span>
+                  <button id="qty-plus" type="button" aria-label="Increase quantity">+</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Horizontal Swipe Cards: Add a side? -->
+          <div class="sides-section">
+            <div class="sides-header">
+              <div>
+                <h2 class="section-title-lg">Add a <span class="accent-italic">side?</span></h2>
+                <p class="section-subtitle">Hot and fresh from the kadai</p>
+              </div>
+              <button id="btn-scroll-sides" class="circle-next-btn" type="button" aria-label="Scroll sides">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>
+              </button>
+            </div>
+
+            <div class="sides-carousel" id="sides-carousel"></div>
+
+            <div class="carousel-dots" id="carousel-dots" aria-hidden="true">
+              <span class="dot active"></span>
+              <span class="dot"></span>
+              <span class="dot"></span>
+              <span class="dot"></span>
+              <span class="dot"></span>
+            </div>
+          </div>
+
+          <button id="btn-back-to-order" class="back-text-link" type="button">
+            ← Back to order
+          </button>
+        </div>
+
+        <div class="cart-right-col">
+          <!-- Make it faster card -->
+          <div class="speed-card" id="cart-speed-card">
+            <div class="speed-icon">⚡</div>
+            <div class="speed-copy">
+              <strong>Make it faster</strong>
+              <span>Jump the queue and get it in about 2 minutes</span>
+            </div>
+            <button id="btn-cart-speed" class="speed-toggle-btn" type="button">
+              +₹10 Speed up
+            </button>
+          </div>
+
+          <!-- Itemized Bill -->
+          <div class="bill-card">
+            <h3 class="bill-heading">Itemized Bill</h3>
+            <div id="bill-lines" class="bill-lines"></div>
+            <div class="bill-divider"></div>
+            <div class="bill-total-row">
+              <span>Total</span>
+              <span id="bill-total-val" class="bill-total-amount">₹52</span>
+            </div>
+          </div>
+
+          <button id="btn-place-order" class="primary-cta place-order-cta" type="button">
+            <span>Place Order</span>
+            <span id="place-order-total" class="cta-mainprice">₹52</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- SCREEN 3: KITCHEN / WAITING SCREEN -->
+    <section id="screen-kitchen" class="screen" aria-label="Kitchen Status">
+      <div class="kitchen-layout">
+        <div class="kitchen-media-col">
+          <div class="video-hero-card">
+            <video id="kitchen-video" class="kitchen-video" src="./cook.mp4" autoplay loop muted playsinline></video>
+            <div class="video-vignette"></div>
+
+            <!-- Countdown Ring Overlapping Bottom Center -->
+            <div class="countdown-ring-wrap">
+              <svg class="countdown-svg" viewBox="0 0 120 120">
+                <circle class="ring-track" cx="60" cy="60" r="52" />
+                <circle id="countdown-ring-arc" class="ring-progress" cx="60" cy="60" r="52" />
+              </svg>
+              <div class="countdown-inner">
+                <span id="countdown-clock" class="countdown-time">04:30</span>
+                <span class="countdown-sub">min left</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="kitchen-status-copy">
+            <h2 id="kitchen-headline" class="kitchen-headline">Your bonda is frying!</h2>
+            <p id="kitchen-subcopy" class="kitchen-subcopy">Hang tight, it's coming hot and fresh.</p>
+          </div>
+
+          <!-- 4 Status Steps -->
+          <div class="stepper" id="kitchen-stepper">
+            <div class="step done" data-step="0">
+              <span class="step-dot">✓</span>
+              <span class="step-label">Order placed</span>
+            </div>
+            <div class="step done" data-step="1">
+              <span class="step-dot">✓</span>
+              <span class="step-label">Mixing batter</span>
+            </div>
+            <div class="step active" data-step="2">
+              <span class="step-dot">🔥</span>
+              <span class="step-label">Frying</span>
+            </div>
+            <div class="step" data-step="3">
+              <span class="step-dot">○</span>
+              <span class="step-label">Ready</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="kitchen-actions-col">
+          <!-- Make it faster card -->
+          <div class="speed-card" id="kitchen-speed-card">
+            <div class="speed-icon">⚡</div>
+            <div class="speed-copy">
+              <strong>Make it faster</strong>
+              <span>Jump the queue and get it in about 2 minutes</span>
+            </div>
+            <button id="btn-kitchen-speed" class="speed-toggle-btn" type="button">
+              +₹10 Speed up
+            </button>
+          </div>
+
+          <!-- While you wait quick-add sides/drinks -->
+          <div class="while-wait-section">
+            <div class="section-header-line">
+              <h3 class="section-title">While you wait</h3>
+              <span class="line-rule"></span>
+            </div>
+            <div class="wait-cards-row" id="wait-cards-row"></div>
+          </div>
+
+          <!-- Live Kitchen Order Summary Strip -->
+          <div class="live-order-summary" id="live-order-summary">
+            <div>
+              <span class="summary-muted">Current Order Total</span>
+              <strong id="kitchen-total-val" class="summary-total">₹52</strong>
+            </div>
+            <span id="kitchen-items-count" class="summary-chip">1 item</span>
+          </div>
+
+          <!-- Bottom Action Buttons -->
+          <div class="kitchen-bottom-bar">
+            <button id="btn-notify" class="secondary-outline-btn" type="button">
+              🔔 <span id="notify-label">Notify me</span>
+            </button>
+            <button id="btn-track-order" class="primary-cta track-btn" type="button">
+              Track order
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Track Order Modal / Toast -->
+    <div id="track-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="track-modal-title">
+      <div class="modal-card">
+        <div class="modal-head">
+          <div>
+            <span class="modal-eyebrow">LIVE KADAI DISPATCH</span>
+            <h3 id="track-modal-title">Order No. <span id="modal-order-no">357</span></h3>
+          </div>
+          <button id="btn-close-modal" class="icon-btn" type="button" aria-label="Close">✕</button>
+        </div>
+        <div id="modal-bill-body" class="modal-body"></div>
+        <button id="btn-new-order" class="primary-cta" type="button">Build Another Snack</button>
+      </div>
+    </div>
+
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>
