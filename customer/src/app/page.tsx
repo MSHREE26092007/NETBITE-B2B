@@ -11,6 +11,7 @@ import { OrderTracker2D } from "@/components/OrderTracker2D";
 import { type CartLine, RestaurantGrid } from "@/components/RestaurantGrid";
 import { SavingsSlider } from "@/components/SavingsSlider";
 import { SnackBuilderSection } from "@/components/SnackBuilderSection";
+import { WhyOrderDirect } from "@/components/WhyOrderDirect";
 import { useVoiceAgent } from "@/components/VoiceAgentProvider";
 import {
   calcCourierFee,
@@ -259,6 +260,8 @@ export default function HomePage() {
         <SavingsSlider />
 
         <HowItWorks2D />
+
+        <WhyOrderDirect />
 
         <RestaurantGrid
           restaurants={restaurants}
