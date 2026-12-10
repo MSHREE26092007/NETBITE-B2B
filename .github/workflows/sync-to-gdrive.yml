@@ -1,0 +1,55 @@
+name: Sync to Google Drive
+
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+jobs:
+  sync-to-drive:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Drive sync secret
+        id: check
+        env:
+          RCLONE_CONF_B64: ${{ secrets.RCLONE_CONFIG }}
+        run: |
+          if [ -z "$RCLONE_CONF_B64" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping Drive sync: RCLONE_CONFIG secret is not set yet."
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout repository
+        if: steps.check.outputs.enabled == 'true'
+        uses: actions/checkout@v4
+
+      - name: Install rclone
+        if: steps.check.outputs.enabled == 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq rclone
+
+      - name: Sync project files to Google Drive
+        if: steps.check.outputs.enabled == 'true'
+        env:
+          RCLONE_CONF_B64: ${{ secrets.RCLONE_CONFIG }}
+          REPO_NAME: ${{ github.event.repository.name }}
+        run: |
+          mkdir -p "$HOME/.config/rclone"
+          echo "$RCLONE_CONF_B64" | base64 -d > "$HOME/.config/rclone/rclone.conf"
+          rclone sync . "gdrive:Antigravity_Live_Projects/$REPO_NAME" \
+            --exclude ".git/**" \
+            --exclude "node_modules/**" \
+            --exclude ".next/**" \
+            --exclude "dist/**" \
+            --exclude ".venv/**" \
+            --exclude "venv/**" \
+            --exclude "__pycache__/**" \
+            --exclude ".env" \
+            --exclude ".env.local" \
+            --exclude ".env.*.local" \
+            --drive-skip-gdocs \
+            --fast-list \
+            -v
