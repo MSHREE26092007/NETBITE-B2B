@@ -31,6 +31,7 @@ const VALID_ORDER_STATUSES = new Set([
   "ready",
   "picked_up",
   "delivered",
+  "cancelled",
 ]);
 
 export const ORDER_STAGE_MAP: Record<string, string> = {
@@ -40,6 +41,7 @@ export const ORDER_STAGE_MAP: Record<string, string> = {
   ready: "Ready for Pickup",
   picked_up: "Picked Up",
   delivered: "Delivered",
+  cancelled: "Closed Lost",
 };
 
 const CASE_STATUS_MAP: Record<string, string> = {
@@ -557,6 +559,7 @@ export function zohoStageToNetBiteStatus(stage: string): string | null {
     "Ready for Pickup": "ready",
     "Picked Up": "picked_up",
     Delivered: "delivered",
+    "Closed Lost": "cancelled",
     // Standard fallback stages
     Qualification: "new",
     "Value Proposition": "accepted",

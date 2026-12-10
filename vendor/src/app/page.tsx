@@ -76,6 +76,10 @@ const STATUS_BADGE: Record<
     label: "DELIVERED",
     badgeClass: "bg-[#262626] text-[#A1A1AA]",
   },
+  cancelled: {
+    label: "CANCELLED BY CUSTOMER",
+    badgeClass: "bg-rose-500/20 text-rose-300 border border-rose-500/40",
+  },
 };
 
 function formatRelativeTime(iso: string, nowMs: number): string {
@@ -136,7 +140,9 @@ function PartnerDashboardInner() {
   const [soundEnabled, setSoundEnabled] = useState(true);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const soundEnabledRef = useRef(true);
-  soundEnabledRef.current = soundEnabled;
+  useEffect(() => {
+    soundEnabledRef.current = soundEnabled;
+  }, [soundEnabled]);
 
   // Quick add dish state
   const [newDishName, setNewDishName] = useState("");
@@ -153,9 +159,14 @@ function PartnerDashboardInner() {
   }, []);
 
   useEffect(() => {
-    if (requestedId) {
-      setSelectedRestaurantId(requestedId);
-    }
+    if (!requestedId) return;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) setSelectedRestaurantId(requestedId);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [requestedId]);
 
   const playKitchenChime = useCallback(() => {
@@ -195,27 +206,41 @@ function PartnerDashboardInner() {
 
   // Auth Session Check + Listener
   useEffect(() => {
+    let cancelled = false;
     const configured = isSupabaseConfigured();
-    setSupabaseConfigured(configured);
+    queueMicrotask(() => {
+      if (cancelled) return;
+      setSupabaseConfigured(configured);
+      if (!configured) {
+        setCheckingAuth(false);
+      }
+    });
 
     if (!configured) {
-      setCheckingAuth(false);
-      return;
+      return () => {
+        cancelled = true;
+      };
     }
 
     void getPartnerUser().then(({ user }) => {
+      if (cancelled) return;
       setAuthUserEmail(user?.email ?? user?.phone ?? null);
       setCheckingAuth(false);
     });
 
     const supabase = createSupabaseBrowserClient();
-    if (!supabase) return;
+    if (!supabase) {
+      return () => {
+        cancelled = true;
+      };
+    }
     const { data: sub } = supabase.auth.onAuthStateChange((_evt, session) => {
       const u = session?.user;
       setAuthUserEmail(u?.email ?? u?.phone ?? null);
       setCheckingAuth(false);
     });
     return () => {
+      cancelled = true;
       sub.subscription.unsubscribe();
     };
   }, []);
@@ -245,9 +270,14 @@ function PartnerDashboardInner() {
   }, [isAuthenticated, selectedRestaurantId]);
 
   useEffect(() => {
-    if (!checkingAuth) {
-      void loadDashboard();
-    }
+    if (checkingAuth) return;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) void loadDashboard();
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [checkingAuth, loadDashboard]);
 
   // Supabase Realtime Subscription on `orders` filtered by `restaurant_id`
@@ -255,7 +285,10 @@ function PartnerDashboardInner() {
     const restId = activeRestaurant?.id;
     if (!isAuthenticated || !restId) return;
 
-    setRealtimeState("CONNECTING");
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) setRealtimeState("CONNECTING");
+    });
     const unsubscribe = subscribeToRestaurantOrders(restId, {
       onConnectionChange: (state) => setRealtimeState(state),
       onNewOrder: (incoming) => {
@@ -275,6 +308,7 @@ function PartnerDashboardInner() {
     });
 
     return () => {
+      cancelled = true;
       unsubscribe();
     };
   }, [activeRestaurant?.id, isAuthenticated, playKitchenChime]);
@@ -314,16 +348,33 @@ function PartnerDashboardInner() {
 
   async function handleOrderProgress(
     orderId: string,
-    nextStatus: PartnerOrderStatus
+    nextStatus: PartnerOrderStatus,
+    prepMins?: number
   ) {
     setUpdatingOrderId(orderId);
     setActionError(null);
+    const acceptedAtNow =
+      nextStatus === "accepted" ? new Date().toISOString() : undefined;
     // Optimistic state update
     setOrders((prev) =>
-      prev.map((o) => (o.id === orderId ? { ...o, status: nextStatus } : o))
+      prev.map((o) =>
+        o.id === orderId
+          ? {
+              ...o,
+              status: nextStatus,
+              ...(typeof prepMins === "number" ? { prep_mins: prepMins } : {}),
+              ...(acceptedAtNow && !o.accepted_at ? { accepted_at: acceptedAtNow } : {}),
+            }
+          : o
+      )
     );
     try {
-      await updateOrderStatus(orderId, nextStatus);
+      const updated = await updateOrderStatus(orderId, nextStatus, prepMins);
+      if (updated) {
+        setOrders((prev) =>
+          prev.map((o) => (o.id === orderId ? updated : o))
+        );
+      }
       fetch("/api/zoho/sync-status", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -500,7 +551,9 @@ function PartnerDashboardInner() {
   const activeKitchenOrders = orders.filter((o) =>
     ["accepted", "preparing", "ready", "picked_up"].includes(o.status)
   );
-  const completedOrders = orders.filter((o) => o.status === "delivered");
+  const completedOrders = orders.filter(
+    (o) => o.status === "delivered" || o.status === "cancelled"
+  );
 
   return (
     <div className="min-h-screen bg-[#0D0D0D] text-white">
@@ -802,7 +855,7 @@ function PartnerDashboardInner() {
                   <section className="space-y-3">
                     <h2 className="flex items-center gap-2 text-lg font-bold text-[#A1A1AA]">
                       <CheckCircle2 className="h-5 w-5 text-[#B8FF3B]" />
-                      Completed Order History ({completedOrders.length})
+                      Completed &amp; Cancelled History ({completedOrders.length})
                     </h2>
                     <div className="space-y-3">
                       {completedOrders.map((order) => (
@@ -997,11 +1050,30 @@ function OrderTicketCard({
   nowMs: number;
   isNewPulse?: boolean;
   updating: boolean;
-  onProgress: (orderId: string, nextStatus: PartnerOrderStatus) => void;
+  onProgress: (orderId: string, nextStatus: PartnerOrderStatus, prepMins?: number) => void;
   onMarkPaymentCollected: (orderId: string) => void;
   onOpenInvoice: () => void;
 }) {
-  const badge = STATUS_BADGE[order.status];
+  const badge = STATUS_BADGE[order.status] ?? STATUS_BADGE.new;
+  const isCancelled = order.status === "cancelled";
+  const [selectedPrepMins, setSelectedPrepMins] = useState<number>(
+    typeof order.prep_mins === "number" && order.prep_mins > 0
+      ? order.prep_mins
+      : 15
+  );
+  const isPaid = order.payment_status === "paid";
+  const isRefunded = order.payment_status === "refunded";
+  const createdMs = Date.parse(order.created_at);
+  const coolingSecsLeft =
+    isCancelled ||
+    ["picked_up", "delivered"].includes(order.status) ||
+    Number.isNaN(createdMs)
+      ? 0
+      : Math.max(0, 120 - Math.max(0, Math.floor((nowMs - createdMs) / 1000)));
+  const coolingTimerLabel = `${String(Math.floor(coolingSecsLeft / 60)).padStart(
+    2,
+    "0"
+  )}:${String(coolingSecsLeft % 60).padStart(2, "0")}`;
 
   return (
     <motion.article
@@ -1030,14 +1102,16 @@ function OrderTicketCard({
           : { duration: 0.25 }
       }
       className={`rounded-3xl bg-[#161616] p-5 ${
-        isNewPulse
-          ? "border-2 border-[#B8FF3B]"
-          : "border border-[#262626]"
+        isCancelled
+          ? "border border-rose-500/40 opacity-90"
+          : isNewPulse
+            ? "border-2 border-[#B8FF3B]"
+            : "border border-[#262626]"
       }`}
     >
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#262626] pb-3">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="font-mono text-xs font-bold text-white">
               #{order.id.slice(0, 8).toUpperCase()}
             </span>
@@ -1046,6 +1120,16 @@ function OrderTicketCard({
             >
               {badge.label}
             </span>
+            {coolingSecsLeft > 0 && (
+              <span className="rounded-full border border-[#B8FF3B]/45 bg-[#B8FF3B]/15 px-2.5 py-0.5 font-mono text-[10px] font-bold text-[#B8FF3B]">
+                2m Cooling: {coolingTimerLabel} (items may update)
+              </span>
+            )}
+            {typeof order.prep_mins === "number" && order.prep_mins > 0 && !isCancelled && (
+              <span className="rounded-full border border-[#262626] bg-[#0D0D0D] px-2 py-0.5 font-mono text-[10px] font-bold text-[#B8FF3B]">
+                {order.prep_mins}m prep
+              </span>
+            )}
           </div>
           <p className="mt-1 text-sm font-bold text-white">
             {order.customer_name}
@@ -1053,11 +1137,27 @@ function OrderTicketCard({
         </div>
 
         <div className="text-right font-mono">
-          <div className="text-lg font-bold text-[#B8FF3B]">
+          <div className={`text-lg font-bold ${isCancelled ? "text-rose-300 line-through" : "text-[#B8FF3B]"}`}>
             ₹{order.food_total}
           </div>
-          <div className="text-[10px] text-[#A1A1AA]">
-            Direct Food Payout (Total paid ₹{order.grand_total})
+          <div
+            className={`text-[10px] font-semibold ${
+              isCancelled
+                ? "text-rose-300"
+                : isPaid
+                  ? "text-emerald-400"
+                  : "text-amber-300"
+            }`}
+          >
+            {isCancelled
+              ? isRefunded
+                ? "CANCELLED · REFUNDED"
+                : "CANCELLED FREE · ₹0 DUE"
+              : isPaid
+                ? `PAID ₹${order.grand_total}`
+                : order.payment_method === "cod"
+                  ? `UNPAID · COD Collect ₹${order.grand_total}`
+                  : `UNPAID · UPI Collect ₹${order.grand_total}`}
           </div>
         </div>
       </div>
@@ -1095,6 +1195,38 @@ function OrderTicketCard({
         ))}
       </div>
 
+      {isCancelled && (
+        <div className="mt-3 rounded-2xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
+          <span className="font-bold">Cancelled by customer during 2-min cooling window:</span>{" "}
+          {order.cancel_reason || "Stop kitchen preparation and void ticket."}
+        </div>
+      )}
+
+      {/* Real-time Prep ETA selector before accepting */}
+      {order.status === "new" && (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#262626] bg-[#0D0D0D] px-3 py-2">
+          <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#A1A1AA]">
+            Set Real Kitchen ETA
+          </span>
+          <div className="flex flex-wrap gap-1.5">
+            {[10, 15, 20, 25, 30].map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setSelectedPrepMins(m)}
+                className={`rounded-lg px-2.5 py-1 font-mono text-[11px] font-bold transition ${
+                  selectedPrepMins === m
+                    ? "bg-[#B8FF3B] text-[#0D0D0D]"
+                    : "border border-[#262626] bg-[#161616] text-[#A1A1AA] hover:text-white"
+                }`}
+              >
+                {m}m
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* One-Tap Status Progression Buttons */}
       <div className="mt-4 flex flex-wrap gap-2">
         {order.status === "delivered" &&
@@ -1106,18 +1238,18 @@ function OrderTicketCard({
               onClick={() => onMarkPaymentCollected(order.id)}
               className="inline-flex flex-1 items-center justify-center gap-2 rounded-2xl bg-[#B8FF3B] px-5 py-3 text-xs font-bold text-[#0D0D0D] transition hover:brightness-105 disabled:opacity-60"
             >
-              Mark Payment Collected
+              Mark Cash / UPI Collected ✓
             </button>
           )}
         {order.status === "new" && (
           <button
             type="button"
             disabled={updating}
-            onClick={() => onProgress(order.id, "accepted")}
+            onClick={() => onProgress(order.id, "accepted", selectedPrepMins)}
             className="inline-flex flex-1 items-center justify-center gap-2 rounded-2xl bg-[#B8FF3B] px-5 py-3 text-xs font-bold text-[#0D0D0D] transition hover:brightness-105 disabled:opacity-60"
           >
             <CheckCircle2 className="h-4 w-4" />
-            Accept Order
+            Accept Order ({selectedPrepMins}m prep)
           </button>
         )}
 

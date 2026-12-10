@@ -28,10 +28,10 @@ import { CATEGORY_LABELS } from "@/lib/support-ticket-types";
 import { VOICE_PRESETS, type VoicePresetName } from "@/lib/voice-agent-config";
 
 const QUICK_CALL_TOPICS = [
+  "Check what food is inside my plate",
   "Where is my latest order?",
   "Best veg meals under ₹150",
-  "How much do I save vs Swiggy?",
-  "Log a late delivery or refund issue",
+  "Make my order instant & add cold coffee",
   "Ennoda order status sollunga",
 ];
 
@@ -322,13 +322,9 @@ export function VoiceCallWidget() {
                   <div className="flex items-start gap-2 rounded-2xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200">
                     <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
                     <span>
-                      Live voice calls require{" "}
+                      Live voice calls require a server{" "}
                       <code className="font-mono text-white">GEMINI_API_KEY</code>{" "}
-                      in{" "}
-                      <code className="font-mono text-white">
-                        E:\b2b\customer\.env.local
-                      </code>
-                      .
+                      configured in the deployment environment.
                     </span>
                   </div>
                 )}
@@ -484,6 +480,20 @@ export function VoiceCallWidget() {
                         <p className="mt-0.5 text-[11px] text-[#A1A1AA]">
                           {o.itemsSummary}
                         </p>
+                        <div className="mt-1.5 flex flex-wrap gap-1.5 font-mono text-[10px]">
+                          <span
+                            className={`rounded-full px-2 py-0.5 font-bold ${
+                              o.isPaid
+                                ? "bg-emerald-500/15 text-emerald-300"
+                                : "bg-amber-500/15 text-amber-300"
+                            }`}
+                          >
+                            {o.paymentLabel}
+                          </span>
+                          <span className="rounded-full bg-[#161616] px-2 py-0.5 text-[#A1A1AA]">
+                            {o.prepLabel}
+                          </span>
+                        </div>
                         <div className="mt-2 flex items-center justify-between border-t border-[#262626] pt-2 font-mono text-[11px]">
                           <span className="text-[#A1A1AA]">
                             Total ₹{o.grandTotal} · {o.invoiceNumber}
@@ -495,6 +505,47 @@ export function VoiceCallWidget() {
                           >
                             View Orders →
                           </Link>
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  if (entry.card.kind === "plate") {
+                    const p = entry.card.plate;
+                    return (
+                      <div
+                        key={entry.id}
+                        className="space-y-2 rounded-2xl border border-[#FF5A1F]/45 bg-[#0D0D0D] p-3.5 text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase text-[#FF5A1F]">
+                            <DietBadge isVeg={p.isVegPlate} size="xs" />
+                            {p.mealLabel} Plate ({p.size})
+                          </span>
+                          <span className="rounded-full bg-[#161616] px-2 py-0.5 font-mono text-[10px] font-bold text-[#B8FF3B]">
+                            {p.addedToBag
+                              ? "In Bag ✓"
+                              : p.isCooked
+                                ? "Cooked Ready"
+                                : "Draft"}
+                          </span>
+                        </div>
+                        <p className="font-semibold text-white">
+                          {p.baseDishLabel} · {p.sizeLabel}
+                        </p>
+                        <p className="text-[11px] text-[#A1A1AA]">
+                          Dishes Added on Leaf:{" "}
+                          {p.addons.length > 0
+                            ? p.addons.map((a) => a.name).join(", ")
+                            : "Base dish only"}
+                        </p>
+                        <div className="flex items-center justify-between border-t border-[#262626] pt-2 font-mono text-[11px]">
+                          <span className="font-bold text-[#B8FF3B]">
+                            Counter Total ₹{p.totalWithAddons}
+                          </span>
+                          <span className="text-[#A1A1AA]">
+                            Apps ~₹{p.otherAppsEstimate}
+                          </span>
                         </div>
                       </div>
                     );

@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getOrder, updateOrderStatus } from "@/lib/db";
-import { hasOrderAccess, isRestaurantOwner, isSameOriginMutation } from "@/lib/order-access";
+import {
+  hasOrderAccess,
+  isOrderCustomerOwner,
+  isRestaurantOwner,
+  isSameOriginMutation,
+} from "@/lib/order-access";
 import { isDemoMode } from "@/lib/demo/data";
 import type { OrderStatus } from "@/lib/types";
 
@@ -15,10 +20,16 @@ export async function GET(
       return NextResponse.json({ error: "Not found" }, { status: 404 });
     }
     const owner = await isRestaurantOwner(order.restaurant_id);
-    if (!owner && !hasOrderAccess(_req, id)) {
+    const cookieAuthorized = hasOrderAccess(_req, id);
+    const customerOwner =
+      !owner && !cookieAuthorized
+        ? await isOrderCustomerOwner(order.customer_id)
+        : false;
+    if (!owner && !cookieAuthorized && !customerOwner) {
       return NextResponse.json({ error: "Order authorization required" }, { status: 403 });
     }
-    const { pickup_otp: _pickupOtp, ...customerOrder } = order;
+    const customerOrder = { ...order };
+    delete (customerOrder as { pickup_otp?: unknown }).pickup_otp;
     return NextResponse.json({ order: customerOrder });
   } catch (e) {
     console.error(e);
@@ -59,7 +70,7 @@ export async function PATCH(
     if (
       (order_status !== undefined && !validStatuses.includes(order_status)) ||
       (prep_mins !== undefined &&
-        (!Number.isInteger(prep_mins) || prep_mins < 5 || prep_mins > 120)) ||
+        (!Number.isInteger(prep_mins) || prep_mins < 0 || prep_mins > 120)) ||
       (order_status === undefined && prep_mins === undefined)
     ) {
       return NextResponse.json({ error: "Invalid order update" }, { status: 400 });

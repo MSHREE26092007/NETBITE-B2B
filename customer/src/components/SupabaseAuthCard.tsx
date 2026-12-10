@@ -10,6 +10,7 @@ import {
   Lock,
   Mail,
   Smartphone,
+  User,
 } from "lucide-react";
 import { normalizeIndianPhone } from "@/lib/phone";
 import {
@@ -81,6 +82,8 @@ async function verifyPhoneOtpViaApi(phone: string, otp: string): Promise<{
 interface SupabaseAuthCardProps {
   redirectPath?: string;
   emailPlaceholder?: string;
+  defaultTab?: AuthTab;
+  defaultMode?: "signin" | "signup";
   onAuthenticated?: () => void;
 }
 
@@ -120,15 +123,19 @@ function saveCooldown(key: string, seconds: number) {
 export function SupabaseAuthCard({
   redirectPath = "/",
   emailPlaceholder = "you@gmail.com",
+  defaultTab = "password",
+  defaultMode = "signup",
   onAuthenticated,
 }: SupabaseAuthCardProps) {
-  const [googleEnabled, setGoogleEnabled] = useState(false);
+  const [googleEnabled, setGoogleEnabled] = useState(true);
   const [nativePhoneEnabled, setNativePhoneEnabled] = useState(false);
   const [customSmsStatus, setCustomSmsStatus] = useState<CustomSmsStatus | null>(null);
 
-  const [authTab, setAuthTab] = useState<AuthTab>("magic");
-  const [passwordMode, setPasswordMode] = useState<"signin" | "signup">("signin");
+  const [authTab, setAuthTab] = useState<AuthTab>(defaultTab);
+  const [passwordMode, setPasswordMode] = useState<"signin" | "signup">(defaultMode);
 
+  const [fullName, setFullName] = useState("");
+  const [signupPhone, setSignupPhone] = useState("");
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -148,6 +155,28 @@ export function SupabaseAuthCard({
 
   useEffect(() => {
     let cancelled = false;
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      const authError = url.searchParams.get("auth_error");
+      const authErrorDesc = url.searchParams.get("auth_error_msg");
+      if (authError) {
+        const readableDesc = authErrorDesc
+          ? authErrorDesc.replace(/\+/g, " ")
+          : "";
+        url.searchParams.delete("auth_error");
+        url.searchParams.delete("auth_error_msg");
+        window.history.replaceState({}, "", url.pathname + url.search + url.hash);
+        queueMicrotask(() => {
+          if (!cancelled) {
+            setErrorMsg(
+              readableDesc
+                ? `Google sign-in failed (${readableDesc}). If your Gmail isn't a Google OAuth test user yet, create your instant NetBite account below.`
+                : "Google sign-in redirect failed. Confirm /auth/callback is enabled in Supabase Auth Redirect URLs, or create/sign in with your account below."
+            );
+          }
+        });
+      }
+    }
     void Promise.all([
       getSupabaseAuthCapabilities().catch(() => null),
       fetch("/api/auth/phone-otp/send", { cache: "no-store" })
@@ -155,8 +184,10 @@ export function SupabaseAuthCard({
         .catch(() => null),
     ]).then(([caps, sms]) => {
       if (cancelled) return;
-      setGoogleEnabled(Boolean(caps?.google));
-      setNativePhoneEnabled(Boolean(caps?.phone));
+      if (caps) {
+        setGoogleEnabled(Boolean(caps.google));
+        setNativePhoneEnabled(Boolean(caps.phone));
+      }
       if (sms) setCustomSmsStatus(sms);
     });
     return () => {
@@ -335,6 +366,50 @@ export function SupabaseAuthCard({
           onAuthenticated?.();
         }
       } else {
+        const cleanName = fullName.trim();
+        const normalizedPhone = normalizeIndianPhone(signupPhone);
+        if (cleanName.length < 2) {
+          setErrorMsg("Enter your full name (at least 2 characters).");
+          return;
+        }
+        if (!normalizedPhone) {
+          setErrorMsg("Enter a valid 10-digit Indian mobile number.");
+          return;
+        }
+        if (password.length < 6) {
+          setErrorMsg("Choose a password with at least 6 characters.");
+          return;
+        }
+        const signupRes = await fetch("/api/auth/customer-signup", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: cleanName,
+            email: email.trim(),
+            phone: normalizedPhone,
+            password,
+          }),
+        });
+        const signupData = (await signupRes.json()) as {
+          created?: boolean;
+          error?: string;
+        };
+        if (signupRes.ok && signupData.created) {
+          const signInRes = await signInPartnerWithPassword(email, password);
+          if (signInRes.signedIn) {
+            onAuthenticated?.();
+            return;
+          }
+          setInfoMsg("Account created! Click Sign In below.");
+          setPasswordMode("signin");
+          return;
+        }
+        if (signupRes.status === 409) {
+          setErrorMsg(signupData.error ?? "Account already exists — switch to Sign In.");
+          setPasswordMode("signin");
+          return;
+        }
+        // Fallback to standard client signup if service-role route isn't active locally
         const res = await signUpPartnerWithPassword(email, password, redirectPath);
         if (res.cooldownSeconds) {
           saveCooldown(email, res.cooldownSeconds);
@@ -351,8 +426,8 @@ export function SupabaseAuthCard({
           setInfoMsg(
             `Confirmation email recently sent to ${email.trim()}. Check inbox/spam or wait ${res.cooldownSeconds}s.`
           );
-        } else if (res.error) {
-          setErrorMsg(res.error);
+        } else {
+          setErrorMsg(res.error ?? signupData.error ?? "Could not create account.");
         }
       }
     } finally {
@@ -612,6 +687,42 @@ export function SupabaseAuthCard({
       {/* Tab: Password */}
       {authTab === "password" && (
         <form onSubmit={handlePasswordSubmit} className="space-y-2.5">
+          {passwordMode === "signup" && (
+            <>
+              <div className="relative">
+                <User className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#A1A1AA]" />
+                <input
+                  type="text"
+                  required
+                  minLength={2}
+                  value={fullName}
+                  onChange={(e) => {
+                    setFullName(e.target.value);
+                    if (errorMsg) setErrorMsg(null);
+                  }}
+                  placeholder="Full name (e.g. Aarav Kumar)"
+                  autoComplete="name"
+                  className="w-full rounded-2xl border border-[#262626] bg-[#0D0D0D] py-3 pl-10 pr-3 text-xs text-white placeholder:text-[#A1A1AA]/60 outline-none focus:border-[#B8FF3B]"
+                />
+              </div>
+              <div className="relative">
+                <Smartphone className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#A1A1AA]" />
+                <input
+                  type="tel"
+                  required
+                  inputMode="tel"
+                  value={signupPhone}
+                  onChange={(e) => {
+                    setSignupPhone(e.target.value);
+                    if (errorMsg) setErrorMsg(null);
+                  }}
+                  placeholder="Mobile number (e.g. 98400 12345)"
+                  autoComplete="tel"
+                  className="w-full rounded-2xl border border-[#262626] bg-[#0D0D0D] py-3 pl-10 pr-3 text-xs text-white placeholder:text-[#A1A1AA]/60 outline-none focus:border-[#B8FF3B]"
+                />
+              </div>
+            </>
+          )}
           <div className="relative">
             <Mail className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#A1A1AA]" />
             <input
@@ -623,6 +734,7 @@ export function SupabaseAuthCard({
                 if (errorMsg) setErrorMsg(null);
               }}
               placeholder={emailPlaceholder}
+              autoComplete="email"
               className="w-full rounded-2xl border border-[#262626] bg-[#0D0D0D] py-3 pl-10 pr-3 text-xs text-white placeholder:text-[#A1A1AA]/60 outline-none focus:border-[#B8FF3B]"
             />
           </div>
@@ -638,6 +750,7 @@ export function SupabaseAuthCard({
                 if (errorMsg) setErrorMsg(null);
               }}
               placeholder="Password (min. 6 chars)"
+              autoComplete={passwordMode === "signup" ? "new-password" : "current-password"}
               className="w-full rounded-2xl border border-[#262626] bg-[#0D0D0D] py-3 pl-10 pr-3 text-xs text-white placeholder:text-[#A1A1AA]/60 outline-none focus:border-[#B8FF3B]"
             />
           </div>
@@ -650,7 +763,7 @@ export function SupabaseAuthCard({
               ? "Please wait…"
               : passwordMode === "signin"
                 ? "Sign In Instantly"
-                : "Create Account"}
+                : "Create Account & Continue"}
           </button>
           <div className="text-center">
             <button

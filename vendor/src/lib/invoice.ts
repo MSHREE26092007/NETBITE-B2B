@@ -25,7 +25,8 @@ export interface InvoiceData {
   customerName: string;
   customerPhone: string;
   deliveryAddress: string;
-  paymentMethod: "upi_delivery" | "cod";
+  paymentMethod: "upi_delivery" | "cod" | "razorpay";
+  paymentStatus: "pending" | "paid" | "failed" | "refunded";
   items: InvoiceLineItem[];
   foodTotal: number;
   platformFee: number;
@@ -60,6 +61,7 @@ export function buildInvoiceFromNetBiteOrder(order: NetBiteOrder): InvoiceData {
     customerPhone: order.customer_phone?.trim() || "—",
     deliveryAddress: order.delivery_address?.trim() || `${order.zone_label}, Chennai`,
     paymentMethod: order.payment_method ?? "upi_delivery",
+    paymentStatus: "pending",
     items: order.items.map((it) => ({
       menu_item_id: it.menu_item_id,
       name: it.name,
@@ -107,7 +109,8 @@ export function buildInvoiceFromDbOrder(
     customerName: order.customer_name,
     customerPhone: order.customer_phone,
     deliveryAddress: order.delivery_address,
-    paymentMethod: "upi_delivery",
+    paymentMethod: order.payment_method ?? "upi_delivery",
+    paymentStatus: order.payment_status ?? "pending",
     items,
     foodTotal,
     platformFee,
@@ -149,7 +152,24 @@ export function formatInvoicePlainText(inv: InvoiceData): string {
     `DELIVER TO:`,
     `${inv.customerName} (${inv.customerPhone})`,
     `${inv.deliveryAddress}`,
-    `Payment    : ${inv.paymentMethod === "cod" ? "Cash on Delivery" : "UPI QR on Delivery (0% Fee)"}`,
+    `Payment    : ${
+      inv.paymentMethod === "cod"
+        ? "Cash on Delivery"
+        : inv.paymentMethod === "razorpay"
+          ? "Razorpay Online"
+          : "UPI QR on Delivery (0% Fee)"
+    }`,
+    `Pay Status : ${
+      String(inv.status).toUpperCase() === "CANCELLED"
+        ? inv.paymentStatus === "refunded"
+          ? "CANCELLED — FULL REFUND INITIATED"
+          : "CANCELLED FREE (2-MIN WINDOW) — RS.0 DUE"
+        : inv.paymentStatus === "paid"
+          ? "PAID"
+          : inv.paymentMethod === "cod"
+            ? "PENDING — COLLECT CASH ON DELIVERY"
+            : "PENDING — PAY ON DELIVERY"
+    }`,
     `----------------------------------------`,
     `ITEMS (EXACT COUNTER MENU RATES):`,
     ...inv.items.map(
@@ -179,7 +199,19 @@ export function buildPrintableInvoiceHtml(inv: InvoiceData): string {
   const payLabel =
     inv.paymentMethod === "cod"
       ? "Cash on Delivery"
-      : "UPI QR on Delivery (0% Commission)";
+      : inv.paymentMethod === "razorpay"
+        ? "Online (Razorpay)"
+        : "UPI QR on Delivery (0% Commission)";
+  const payStatusLabel =
+    String(inv.status).toUpperCase() === "CANCELLED"
+      ? inv.paymentStatus === "refunded"
+        ? "CANCELLED (REFUND INITIATED)"
+        : "CANCELLED FREE (₹0 DUE)"
+      : inv.paymentStatus === "paid"
+        ? "PAID"
+        : inv.paymentMethod === "cod"
+          ? "PENDING (Cash on Delivery)"
+          : "PENDING (Pay on Delivery)";
 
   const itemRows = inv.items
     .map(
@@ -236,6 +268,7 @@ export function buildPrintableInvoiceHtml(inv: InvoiceData): string {
         <div style="color:#4b5563;margin-top:2px;">${escapeHtml(inv.deliveryAddress)}</div>
         <div style="margin-top:4px;font-family:monospace;color:#374151;">Phone: ${escapeHtml(inv.customerPhone)}</div>
         <div style="margin-top:2px;font-family:monospace;color:#374151;">Payment: ${escapeHtml(payLabel)}</div>
+        <div style="margin-top:2px;font-family:monospace;font-weight:700;color:${inv.paymentStatus === "paid" ? "#15803d" : "#b45309"};">Bill Status: ${escapeHtml(payStatusLabel)}</div>
       </div>
     </div>
 

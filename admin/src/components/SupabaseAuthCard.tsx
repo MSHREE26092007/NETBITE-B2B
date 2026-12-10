@@ -148,6 +148,21 @@ export function SupabaseAuthCard({
 
   useEffect(() => {
     let cancelled = false;
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      const authError = url.searchParams.get("auth_error");
+      if (authError) {
+        url.searchParams.delete("auth_error");
+        window.history.replaceState({}, "", url.pathname + url.search + url.hash);
+        queueMicrotask(() => {
+          if (!cancelled) {
+            setErrorMsg(
+              "Sign-in redirect failed. Confirm this URL's /auth/callback is allowed in Supabase Auth Redirect URLs, or sign in with Password / Email OTP."
+            );
+          }
+        });
+      }
+    }
     void Promise.all([
       getSupabaseAuthCapabilities().catch(() => null),
       fetch("/api/auth/phone-otp/send", { cache: "no-store" })

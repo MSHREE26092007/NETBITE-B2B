@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { ArrowDownRight, ArrowRight, Check, Flame, LocateFixed, Search, ShieldCheck, Sparkles, X } from "lucide-react";
+import { ArrowDownRight, ArrowRight, Check, Flame, LocateFixed, MapPin, Search, ShieldCheck, Sparkles, X } from "lucide-react";
 import type { LocationFeedback } from "@/lib/use-netbite-location";
 
 interface HeroReceiptFlowProps {
@@ -12,6 +12,8 @@ interface HeroReceiptFlowProps {
   onOpenGemini?: () => void;
   zoneLabel: string;
   isDetectedLocation?: boolean;
+  detectionMethod?: "gps" | "ip" | "search";
+  accuracyMeters?: number;
   detectingLocation?: boolean;
   locationFeedback?: LocationFeedback | null;
   onDetectLocation?: () => void;
@@ -66,6 +68,8 @@ export function HeroReceiptFlow({
   onOpenGemini,
   zoneLabel,
   isDetectedLocation,
+  detectionMethod,
+  accuracyMeters,
   detectingLocation,
   locationFeedback,
   onDetectLocation,
@@ -76,6 +80,16 @@ export function HeroReceiptFlow({
     s.otherItem + s.otherPack + s.otherPlat + s.otherSurge + s.otherTip;
   const netTotal = s.menuPrice + 15 + s.netDelivery;
   const saved = otherTotal - netTotal;
+  const hasPinpointGps =
+    detectionMethod === "gps" &&
+    (!accuracyMeters || accuracyMeters <= 1500);
+  const badgePrefix = hasPinpointGps
+    ? "GPS LOCKED:"
+    : detectionMethod === "ip"
+      ? "NEAR"
+      : isDetectedLocation
+        ? "PINNED:"
+        : "LIVE IN";
 
   return (
     <section
@@ -110,25 +124,44 @@ export function HeroReceiptFlow({
               <span>
                 {locationFeedback
                   ? "ZERO COMMISSION · ₹0 MARKUP · ₹0 TIP"
-                  : `${isDetectedLocation ? "GPS LOCKED:" : "LIVE IN"} ${zoneLabel.toUpperCase()} · NO MARKUP. NO TIP.`}
+                  : `${badgePrefix} ${zoneLabel.toUpperCase()} · NO MARKUP. NO TIP.`}
               </span>
             </motion.div>
 
             {onDetectLocation && (
-              <motion.button
-                type="button"
-                onClick={onDetectLocation}
-                disabled={detectingLocation}
-                whileHover={{ scale: 1.04, y: -1 }}
-                whileTap={{ scale: 0.96 }}
-                transition={SPRING_BADGE_HOVER}
-                className="inline-flex items-center gap-1.5 rounded-full border border-[#B8FF3B]/35 bg-[#B8FF3B]/10 px-3 py-1.5 text-xs font-semibold text-[#B8FF3B] transition-shadow duration-200 hover:shadow-[0_0_16px_rgba(184,255,59,0.3)] disabled:opacity-60"
-              >
-                <LocateFixed
-                  className={`h-3.5 w-3.5 ${detectingLocation ? "animate-spin" : ""}`}
-                />
-                <span>{detectingLocation ? "Locating…" : "Detect my location"}</span>
-              </motion.button>
+              <>
+                <motion.button
+                  type="button"
+                  onClick={() => {
+                    window.dispatchEvent(new CustomEvent("netbite_open_location_detector"));
+                    onDetectLocation();
+                  }}
+                  disabled={detectingLocation}
+                  whileHover={{ scale: 1.04, y: -1 }}
+                  whileTap={{ scale: 0.96 }}
+                  transition={SPRING_BADGE_HOVER}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[#B8FF3B]/35 bg-[#B8FF3B]/10 px-3 py-1.5 text-xs font-semibold text-[#B8FF3B] transition-shadow duration-200 hover:shadow-[0_0_16px_rgba(184,255,59,0.3)] disabled:opacity-60"
+                >
+                  <LocateFixed
+                    className={`h-3.5 w-3.5 ${detectingLocation ? "animate-spin" : ""}`}
+                  />
+                  <span>{detectingLocation ? "Locating…" : "Detect my location"}</span>
+                </motion.button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    window.dispatchEvent(new CustomEvent("netbite_open_location_detector"))
+                  }
+                  className="inline-flex items-center gap-1 rounded-full border border-[#262626] bg-[#161616] px-2.5 py-1.5 font-mono text-[11px] font-semibold text-[#A1A1AA] transition hover:border-[#B8FF3B]/60 hover:text-white"
+                >
+                  <MapPin className="h-3 w-3 text-[#FF5A1F]" />
+                  <span>
+                    {typeof accuracyMeters === "number" && detectionMethod === "gps"
+                      ? `Map · ±${accuracyMeters}m`
+                      : "Accuracy Map"}
+                  </span>
+                </button>
+              </>
             )}
           </div>
 

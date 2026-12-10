@@ -102,6 +102,9 @@ export interface OrderItem {
   menu_item_id: string;
   name: string;
   offline_price: number;
+  other_app_price?: number;
+  image_url?: string;
+  description?: string;
   quantity: number;
   is_veg: boolean;
 }
@@ -126,6 +129,7 @@ export interface Order {
   order_status: OrderStatus;
   pickup_otp?: string | null;
   prep_mins?: number | null;
+  accepted_at?: string | null;
   drop_address: Address;
   customer_lat?: number | null;
   customer_lng?: number | null;

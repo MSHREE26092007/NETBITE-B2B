@@ -232,7 +232,23 @@ export function InstantInvoiceModal({
                     Payment:{" "}
                     {invoice.paymentMethod === "cod"
                       ? "Cash on Delivery"
-                      : "UPI QR on Delivery (₹0 Fee)"}
+                      : invoice.paymentMethod === "razorpay"
+                        ? "Online (Razorpay)"
+                        : "UPI QR on Delivery (₹0 Fee)"}
+                  </p>
+                  <p
+                    className={`mt-0.5 font-mono text-[11px] font-bold ${
+                      invoice.paymentStatus === "paid"
+                        ? "text-emerald-700"
+                        : "text-amber-700"
+                    }`}
+                  >
+                    Bill Status:{" "}
+                    {invoice.paymentStatus === "paid"
+                      ? "PAID"
+                      : invoice.paymentMethod === "cod"
+                        ? "PENDING — Pay Cash on Delivery"
+                        : "PENDING — Pay on Delivery"}
                   </p>
                 </div>
               </div>

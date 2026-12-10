@@ -13,6 +13,13 @@ import type {
   User,
 } from "@/lib/types";
 import { createServiceClient } from "@/lib/supabase/admin";
+import {
+  isSchemaColumnError,
+  isSchemaRelationError,
+  normalizeDbOrder,
+  normalizeDbRestaurant,
+} from "@/lib/netbite-order-server";
+import { packItemsWithOrderMeta, unpackOrderRowMetadata } from "@/lib/order-meta";
 
 export { isDemoMode };
 
@@ -74,7 +81,8 @@ export async function listRestaurantsNear(
   const { data, error } = await supabase.from("restaurants").select("*").eq("is_open", true);
   if (error) throw error;
 
-  return ((data ?? []) as Restaurant[])
+  return (data ?? [])
+    .map((raw) => normalizeDbRestaurant(raw))
     .map((r) => ({
       ...r,
       distance_km: Math.round(distanceKm(lat, lng, r.lat, r.lng) * 100) / 100,
@@ -104,7 +112,7 @@ export async function getRestaurant(id: string): Promise<Restaurant | null> {
     .eq("id", id)
     .maybeSingle();
   if (error) throw error;
-  if (data) return data as Restaurant;
+  if (data) return normalizeDbRestaurant(data);
   if (id.startsWith("osm-")) {
     const found = await lookupOsmRestaurantById(id);
     return found?.restaurant ?? null;
@@ -216,22 +224,58 @@ export async function createOrder(
   }
 
   const supabase = createServiceClient();
-  const { data, error } = await supabase
+  const packedItems = packItemsWithOrderMeta(input.items, {
+    payment_method: input.payment_method ?? undefined,
+    payment_status: input.payment_status,
+    prep_mins:
+      typeof input.prep_mins === "number" && input.prep_mins > 0
+        ? input.prep_mins
+        : 15,
+    prep_mode: "standard",
+    delivery_fee: input.delivery_fee,
+    gst_amount: input.gst_amount,
+    order_status: input.order_status ?? "ORDER_PLACED",
+  });
+  const extendedPayload = {
+    ...input,
+    items: packedItems,
+    food_total: input.item_total,
+    status: "new",
+    customer_name: input.customer_name ?? "Customer",
+    customer_phone: input.customer_phone ?? "",
+    delivery_address: input.delivery_address ?? input.drop_address.line1,
+    pickup_otp,
+    order_status: input.order_status ?? "ORDER_PLACED",
+  };
+  let { data, error } = await supabase
     .from("orders")
-    .insert({
-      ...input,
-      food_total: input.item_total,
-      status: "new",
+    .insert(extendedPayload)
+    .select()
+    .single();
+  if (error && isSchemaColumnError(error)) {
+    const basePayload = {
+      restaurant_id: input.restaurant_id,
+      customer_id: input.customer_id ?? null,
       customer_name: input.customer_name ?? "Customer",
       customer_phone: input.customer_phone ?? "",
       delivery_address: input.delivery_address ?? input.drop_address.line1,
-      pickup_otp,
-      order_status: input.order_status ?? "ORDER_PLACED",
-    })
-    .select()
-    .single();
-  if (error) throw error;
-  return data as Order;
+      items: packedItems,
+      food_total: input.item_total,
+      platform_fee: input.platform_fee,
+      grand_total: input.grand_total,
+      status: "new",
+    };
+    const retry = await supabase.from("orders").insert(basePayload).select().single();
+    data = retry.data;
+    error = retry.error;
+  }
+  if (error || !data) throw error ?? new Error("Failed to insert order");
+  return normalizeDbOrder({
+    ...(data as Record<string, unknown>),
+    delivery_fee: input.delivery_fee,
+    gst_amount: input.gst_amount,
+    payment_method: input.payment_method,
+  });
 }
 
 export async function getOrder(id: string): Promise<Order | null> {
@@ -247,18 +291,23 @@ export async function getOrder(id: string): Promise<Order | null> {
   }
 
   const supabase = createServiceClient();
-  const { data, error } = await supabase
+  const withDel = await supabase
     .from("orders")
     .select("*, restaurant:restaurants(*), delivery:deliveries(*)")
     .eq("id", id)
     .maybeSingle();
-  if (error) throw error;
-  if (!data) return null;
-  const row = data as Order & { delivery?: Delivery | Delivery[] | null };
-  return {
-    ...row,
-    delivery: Array.isArray(row.delivery) ? row.delivery[0] ?? null : row.delivery ?? null,
-  };
+  if (!withDel.error) {
+    return withDel.data ? normalizeDbOrder(withDel.data) : null;
+  }
+  if (!isSchemaRelationError(withDel.error)) throw withDel.error;
+
+  const fallback = await supabase
+    .from("orders")
+    .select("*, restaurant:restaurants(*)")
+    .eq("id", id)
+    .maybeSingle();
+  if (fallback.error) throw fallback.error;
+  return fallback.data ? normalizeDbOrder(fallback.data) : null;
 }
 
 export async function listOrders(filters?: {
@@ -284,22 +333,27 @@ export async function listOrders(filters?: {
   }
 
   const supabase = createServiceClient();
-  let q = supabase
+  let q1 = supabase
     .from("orders")
     .select("*, restaurant:restaurants(*), delivery:deliveries(*)")
     .order("created_at", { ascending: false });
-  if (filters?.restaurantId) q = q.eq("restaurant_id", filters.restaurantId);
-  if (filters?.customerId) q = q.eq("customer_id", filters.customerId);
-  const { data, error } = await q;
-  if (error) throw error;
-  return ((data ?? []) as (Order & { delivery?: Delivery | Delivery[] | null })[]).map(
-    (row) => ({
-      ...row,
-      delivery: Array.isArray(row.delivery)
-        ? row.delivery[0] ?? null
-        : row.delivery ?? null,
-    })
-  );
+  if (filters?.restaurantId) q1 = q1.eq("restaurant_id", filters.restaurantId);
+  if (filters?.customerId) q1 = q1.eq("customer_id", filters.customerId);
+  const res1 = await q1;
+  if (!res1.error) {
+    return (res1.data ?? []).map((row) => normalizeDbOrder(row));
+  }
+  if (!isSchemaRelationError(res1.error)) throw res1.error;
+
+  let q2 = supabase
+    .from("orders")
+    .select("*, restaurant:restaurants(*)")
+    .order("created_at", { ascending: false });
+  if (filters?.restaurantId) q2 = q2.eq("restaurant_id", filters.restaurantId);
+  if (filters?.customerId) q2 = q2.eq("customer_id", filters.customerId);
+  const res2 = await q2;
+  if (res2.error) throw res2.error;
+  return (res2.data ?? []).map((row) => normalizeDbOrder(row));
 }
 
 export async function updateOrderStatus(
@@ -329,14 +383,39 @@ export async function updateOrderStatus(
   }
 
   const supabase = createServiceClient();
-  const { data, error } = await supabase
+  let { data, error } = await supabase
     .from("orders")
     .update(patch)
     .eq("id", id)
     .select()
     .single();
-  if (error) throw error;
-  return data as Order;
+  if (error && isSchemaColumnError(error)) {
+    const existingRes = await supabase
+      .from("orders")
+      .select("id, items")
+      .eq("id", id)
+      .maybeSingle();
+    if (existingRes.data) {
+      const unpacked = unpackOrderRowMetadata<Record<string, unknown>>(existingRes.data);
+      const nextMeta = {
+        ...unpacked.meta,
+        ...(patch.payment_status ? { payment_status: patch.payment_status } : {}),
+        ...(typeof patch.prep_mins === "number" ? { prep_mins: patch.prep_mins } : {}),
+        ...(patch.order_status ? { order_status: patch.order_status } : {}),
+      };
+      const packedItems = packItemsWithOrderMeta(unpacked.items, nextMeta);
+      const retry = await supabase
+        .from("orders")
+        .update({ items: packedItems })
+        .eq("id", id)
+        .select()
+        .single();
+      data = retry.data;
+      error = retry.error;
+    }
+  }
+  if (error || !data) throw error ?? new Error("Failed to update order");
+  return normalizeDbOrder(data);
 }
 
 export async function upsertDelivery(
@@ -421,7 +500,7 @@ export async function listAllRestaurants(): Promise<Restaurant[]> {
   const supabase = createServiceClient();
   const { data, error } = await supabase.from("restaurants").select("*").order("name");
   if (error) throw error;
-  return (data ?? []) as Restaurant[];
+  return (data ?? []).map((r) => normalizeDbRestaurant(r));
 }
 
 export async function getPartnerRestaurant(ownerId?: string): Promise<Restaurant | null> {
@@ -438,7 +517,7 @@ export async function getPartnerRestaurant(ownerId?: string): Promise<Restaurant
   if (ownerId) q = q.eq("owner_id", ownerId);
   const { data, error } = await q.maybeSingle();
   if (error) throw error;
-  return data as Restaurant | null;
+  return data ? normalizeDbRestaurant(data) : null;
 }
 
 export async function getUsers(): Promise<User[]> {

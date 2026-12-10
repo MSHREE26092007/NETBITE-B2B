@@ -21,12 +21,18 @@ import type {
   GeocodeSearchCandidate,
   LocationFeedback,
 } from "@/lib/use-netbite-location";
+import {
+  LocationAccuracyMap,
+  type LocationProbeSnapshot,
+} from "@/components/LocationAccuracyMap";
 
 interface LocationDetectorProps {
   selectedZone: ChennaiZone;
   detecting: boolean;
   feedback: LocationFeedback | null;
+  lastProbe?: LocationProbeSnapshot | null;
   onDetectCurrent: () => Promise<boolean>;
+  onPickCoords?: (lat: number, lng: number) => void;
   onSelectPreset: (zone: ChennaiZone) => void;
   onSelectPlace: (place: GeocodeSearchCandidate) => void;
   onSearchLocations: (query: string) => Promise<GeocodeSearchCandidate[]>;
@@ -38,7 +44,9 @@ export function LocationDetector({
   selectedZone,
   detecting,
   feedback,
+  lastProbe,
   onDetectCurrent,
+  onPickCoords,
   onSelectPreset,
   onSelectPlace,
   onSearchLocations,
@@ -49,6 +57,14 @@ export function LocationDetector({
   const [results, setResults] = useState<GeocodeSearchCandidate[]>([]);
   const [searchError, setSearchError] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const onExternalOpen = () => setOpen(true);
+    window.addEventListener("netbite_open_location_detector", onExternalOpen);
+    return () => {
+      window.removeEventListener("netbite_open_location_detector", onExternalOpen);
+    };
+  }, []);
 
   // Close on click outside or Escape key
   useEffect(() => {
@@ -94,10 +110,42 @@ export function LocationDetector({
     }
   }
 
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (!open || trimmed.length < 3) return;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setSearching(true);
+      setSearchError(null);
+      try {
+        const found = await onSearchLocations(trimmed);
+        if (cancelled) return;
+        setResults(found);
+        if (found.length === 0) {
+          setSearchError("No matching Chennai / India areas found. Try another locality.");
+        }
+      } catch {
+        if (!cancelled) {
+          setSearchError("Search temporarily unavailable. Pick a Chennai corridor below.");
+        }
+      } finally {
+        if (!cancelled) {
+          setSearching(false);
+        }
+      }
+    }, 350);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [open, query, onSearchLocations]);
+
   const isGpsActive =
-    selectedZone.isDetected && selectedZone.detectionMethod === "gps";
+    selectedZone.isDetected &&
+    selectedZone.detectionMethod === "gps" &&
+    (!selectedZone.accuracyMeters || selectedZone.accuracyMeters <= 1500);
   const isIpActive =
-    selectedZone.isDetected && selectedZone.detectionMethod === "ip";
+    selectedZone.isDetected && !isGpsActive;
 
   return (
     <div ref={containerRef} className="relative flex min-w-0 items-center gap-1.5">
@@ -167,7 +215,7 @@ export function LocationDetector({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 6, scale: 0.96 }}
             transition={POPOVER_SPRING}
-            className="absolute left-0 top-12 z-50 w-[min(92vw,340px)] rounded-2xl border border-[#262626] bg-[#161616] p-3.5 shadow-2xl shadow-black/80"
+            className="fixed left-3 right-3 top-[68px] z-50 mx-auto max-h-[84vh] max-w-[384px] overflow-y-auto rounded-2xl border border-[#262626] bg-[#161616] p-3.5 shadow-2xl shadow-black/80 sm:absolute sm:left-0 sm:right-auto sm:top-12 sm:mx-0 sm:w-[376px]"
           >
             {/* Header */}
             <div className="mb-2.5 flex items-center justify-between gap-2">
@@ -203,32 +251,45 @@ export function LocationDetector({
             </button>
 
             {/* Live Detected Coordinates Readout */}
-            {(selectedZone.isDetected || selectedZone.detectionMethod === "search") && (
-              <div className="mt-2.5 rounded-xl border border-[#B8FF3B]/30 bg-[#0D0D0D] p-2.5 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 font-bold text-white">
-                    <Navigation className="h-3 w-3 text-[#B8FF3B]" />
-                    {selectedZone.label}
-                  </span>
-                  <span className="rounded-full bg-[#B8FF3B]/15 px-2 py-0.5 font-mono text-[10px] font-bold text-[#B8FF3B]">
-                    {isGpsActive
-                      ? selectedZone.accuracyMeters
-                        ? `GPS ±${selectedZone.accuracyMeters}m`
-                        : "GPS ACTIVE"
-                      : isIpActive
-                        ? "NETWORK IP"
-                        : "PINNED"}
-                  </span>
-                </div>
-                <p className="mt-1 text-[11px] text-[#A1A1AA]">
-                  {selectedZone.landmark}
-                </p>
-                <p className="mt-1 font-mono text-[10px] text-[#A1A1AA]/80">
-                  Coords: {selectedZone.lat.toFixed(4)}° N,{" "}
-                  {selectedZone.lng.toFixed(4)}° E
-                </p>
+            <div className="mt-2.5 rounded-xl border border-[#B8FF3B]/30 bg-[#0D0D0D] p-2.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex min-w-0 items-center gap-1.5 font-bold text-white">
+                  <Navigation className="h-3 w-3 shrink-0 text-[#B8FF3B]" />
+                  <span className="truncate">{selectedZone.label}</span>
+                </span>
+                <span className="shrink-0 rounded-full bg-[#B8FF3B]/15 px-2 py-0.5 font-mono text-[10px] font-bold text-[#B8FF3B]">
+                  {isGpsActive
+                    ? selectedZone.accuracyMeters
+                      ? `GPS ±${selectedZone.accuracyMeters}m`
+                      : "GPS ACTIVE"
+                    : isIpActive
+                      ? "NETWORK IP"
+                      : "PINNED"}
+                </span>
               </div>
-            )}
+              <p className="mt-1 text-[11px] text-[#A1A1AA]">
+                {selectedZone.landmark}
+              </p>
+              <p className="mt-1 font-mono text-[10px] text-[#A1A1AA]/80">
+                Coords: {selectedZone.lat.toFixed(4)}° N,{" "}
+                {selectedZone.lng.toFixed(4)}° E
+              </p>
+            </div>
+
+            {/* Interactive Location Accuracy Map */}
+            <div className="mt-2.5">
+              <LocationAccuracyMap
+                lat={selectedZone.lat}
+                lng={selectedZone.lng}
+                label={selectedZone.label}
+                accuracyMeters={selectedZone.accuracyMeters}
+                detectionMethod={selectedZone.detectionMethod}
+                probeAttempt={lastProbe}
+                onPickCoords={onPickCoords}
+                compact
+                theme="dark"
+              />
+            </div>
 
             {/* Status Feedback Banner */}
             {feedback && (
@@ -251,7 +312,7 @@ export function LocationDetector({
                   type="text"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Search T Nagar, Adyar, SRM, Guindy…"
+                  placeholder="Search VIT Chennai, SRM, OMR, T Nagar…"
                   className="w-full rounded-xl border border-[#262626] bg-[#0D0D0D] py-2 pl-8 pr-2.5 text-xs text-white placeholder:text-[#A1A1AA]/60 outline-none focus:border-[#B8FF3B]"
                 />
               </div>
@@ -292,6 +353,42 @@ export function LocationDetector({
                 ))}
               </div>
             )}
+
+            {/* Quick Campus & Tech Hubs */}
+            <div className="mt-3 px-0.5 text-[10px] font-bold uppercase tracking-wider text-[#A1A1AA]">
+              Campus &amp; Tech Hubs
+            </div>
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              {(
+                [
+                  { label: "VIT Chennai, Chennai", area: "VIT Chennai", city: "Chennai", lat: 12.8422, lng: 80.154 },
+                  { label: "SRM Kattankulathur, Chennai", area: "SRM Kattankulathur", city: "Chennai", lat: 12.823, lng: 80.0444 },
+                  { label: "Siruseri SIPCOT, Chennai", area: "Siruseri SIPCOT", city: "Chennai", lat: 12.8267, lng: 80.2215 },
+                ] satisfies GeocodeSearchCandidate[]
+              ).map((hub) => {
+                const isActive =
+                  selectedZone.label.toLowerCase() === hub.area.toLowerCase();
+                return (
+                  <button
+                    key={hub.area}
+                    type="button"
+                    onClick={() => {
+                      onSelectPlace(hub);
+                      setResults([]);
+                      setQuery("");
+                      setOpen(false);
+                    }}
+                    className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
+                      isActive
+                        ? "border-[#B8FF3B] bg-[#B8FF3B]/15 text-[#B8FF3B]"
+                        : "border-[#262626] bg-[#0D0D0D] text-[#E4E4E7] hover:border-[#B8FF3B]/50 hover:text-white"
+                    }`}
+                  >
+                    {hub.area}
+                  </button>
+                );
+              })}
+            </div>
 
             {/* Quick Chennai Delivery Corridors */}
             <div className="mt-3 px-0.5 text-[10px] font-bold uppercase tracking-wider text-[#A1A1AA]">

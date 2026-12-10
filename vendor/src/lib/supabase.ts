@@ -7,6 +7,7 @@ import {
   NETBITE_FLAT_PLATFORM_FEE,
   type NetBiteOrder,
 } from "@/lib/netbite-data";
+import { packItemsWithOrderMeta, unpackOrderRowMetadata } from "@/lib/order-meta";
 
 // ---------------------------------------------------------------------------
 // Schema-aligned TypeScript Types (`supabase/schema.sql`)
@@ -27,7 +28,8 @@ export type PartnerOrderStatus =
   | "preparing"
   | "ready"
   | "picked_up"
-  | "delivered";
+  | "delivered"
+  | "cancelled";
 
 export interface DbRestaurant {
   id: string;
@@ -75,7 +77,41 @@ export interface DbOrder {
   status: PartnerOrderStatus;
   payment_status?: "pending" | "paid" | "failed" | "refunded";
   payment_method?: "upi_delivery" | "cod" | "razorpay" | null;
+  prep_mins?: number | null;
+  accepted_at?: string | null;
+  cancelled_at?: string | null;
+  cancel_reason?: string | null;
   created_at: string;
+}
+
+export function hydrateDbOrder(raw: unknown): DbOrder {
+  const row = (raw ?? {}) as DbOrder & Record<string, unknown>;
+  const unpacked = unpackOrderRowMetadata<DbOrderItem & Record<string, unknown>>(row);
+  const rawStatus =
+    typeof row.status === "string" ? row.status : "new";
+  const isCancelled =
+    rawStatus === "cancelled" ||
+    unpacked.meta.order_status?.toUpperCase() === "CANCELLED";
+  return {
+    ...row,
+    items: unpacked.items,
+    platform_fee: 15,
+    status: (isCancelled ? "cancelled" : rawStatus) as PartnerOrderStatus,
+    payment_method: unpacked.meta.payment_method ?? row.payment_method ?? null,
+    payment_status: unpacked.meta.payment_status ?? row.payment_status ?? "pending",
+    prep_mins:
+      unpacked.meta.prep_mins ??
+      (typeof row.prep_mins === "number" ? row.prep_mins : null),
+    accepted_at:
+      unpacked.meta.accepted_at ??
+      (typeof row.accepted_at === "string" ? row.accepted_at : null),
+    cancelled_at:
+      unpacked.meta.cancelled_at ??
+      (typeof row.cancelled_at === "string" ? row.cancelled_at : null),
+    cancel_reason:
+      unpacked.meta.cancel_reason ??
+      (typeof row.cancel_reason === "string" ? row.cancel_reason : null),
+  };
 }
 
 export interface CreatePartnerRestaurantInput {
@@ -316,10 +352,14 @@ export async function signInPartnerWithGoogle(redirectPath: string): Promise<{
     redirectPath.startsWith("/") && !redirectPath.startsWith("//")
       ? redirectPath
       : "/";
+  if (typeof document !== "undefined") {
+    const secureAttr = window.location.protocol === "https:" ? "; Secure" : "";
+    document.cookie = `netbite_oauth_next=${encodeURIComponent(safeNext)}; Path=/; Max-Age=600; SameSite=Lax${secureAttr}`;
+  }
   const { error } = await supabase.auth.signInWithOAuth({
     provider: "google",
     options: {
-      redirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(safeNext)}`,
+      redirectTo: `${window.location.origin}/auth/callback`,
     },
   });
   if (error) return { configured: true, error: error.message };
@@ -610,34 +650,49 @@ export async function createPartnerRestaurantWithMenu(
       );
     }
 
+    let ownerId = userData.user.id;
     const { data: existingProfile, error: profileError } = await supabase
       .from("users")
       .select("id, role")
       .eq("auth_id", userData.user.id)
       .maybeSingle();
-    if (profileError) throw new Error(profileError.message);
-    let ownerId = existingProfile?.id;
-    if (!existingProfile) {
-      const { data: profile, error: createProfileError } = await supabase
-        .from("users")
-        .insert({
-          id: userData.user.id,
-          auth_id: userData.user.id,
-          name: String(userData.user.user_metadata?.full_name ?? input.name).slice(0, 80),
-          phone: userData.user.phone ?? input.phone,
-          role: "partner",
-          saved_addresses: [],
-        })
-        .select("id")
-        .single();
-      if (createProfileError) throw new Error(createProfileError.message);
-      ownerId = profile.id;
-    } else if (existingProfile.role === "customer") {
-      const { error: roleError } = await supabase
-        .from("users")
-        .update({ role: "partner" })
-        .eq("id", existingProfile.id);
-      if (roleError) throw new Error(roleError.message);
+
+    const usersTableMissing =
+      profileError &&
+      (profileError.code === "PGRST205" ||
+        profileError.code === "42P01" ||
+        profileError.message.includes("public.users"));
+
+    if (profileError && !usersTableMissing) {
+      throw new Error(profileError.message);
+    }
+
+    if (!usersTableMissing) {
+      if (existingProfile) {
+        ownerId = existingProfile.id;
+        if (existingProfile.role === "customer") {
+          const { error: roleError } = await supabase
+            .from("users")
+            .update({ role: "partner" })
+            .eq("id", existingProfile.id);
+          if (roleError) throw new Error(roleError.message);
+        }
+      } else {
+        const { data: profile, error: createProfileError } = await supabase
+          .from("users")
+          .insert({
+            id: userData.user.id,
+            auth_id: userData.user.id,
+            name: String(userData.user.user_metadata?.full_name ?? input.name).slice(0, 80),
+            phone: userData.user.phone ?? input.phone,
+            role: "partner",
+            saved_addresses: [],
+          })
+          .select("id")
+          .single();
+        if (createProfileError) throw new Error(createProfileError.message);
+        ownerId = profile.id;
+      }
     }
 
     const { data: insertedRest, error: restError } = await supabase
@@ -793,10 +848,7 @@ export async function fetchPartnerDashboardData(
       restaurants,
       activeRestaurant,
       menuItems: (menuRes.data ?? []) as DbMenuItem[],
-      orders: ((orderRes.data ?? []) as DbOrder[]).map((o) => ({
-        ...o,
-        platform_fee: 15,
-      })),
+      orders: (orderRes.data ?? []).map((o) => hydrateDbOrder(o)),
       mode: "supabase",
     };
   }
@@ -935,26 +987,154 @@ export async function addPartnerMenuItem(item: {
   return created;
 }
 
+function isSchemaColumnError(err: { code?: string; message?: string } | null): boolean {
+  if (!err) return false;
+  const msg = (err.message ?? "").toLowerCase();
+  return err.code === "PGRST204" || err.code === "42703" || msg.includes("schema cache");
+}
+
+function isPermissionDeniedError(err: { code?: string; message?: string } | null): boolean {
+  if (!err) return false;
+  const msg = (err.message ?? "").toLowerCase();
+  return err.code === "42501" || msg.includes("permission denied");
+}
+
 export async function updateOrderStatus(
   orderId: string,
-  status: PartnerOrderStatus
+  status: PartnerOrderStatus,
+  prepMins?: number
 ): Promise<DbOrder | null> {
   const supabase = createSupabaseBrowserClient();
 
   if (supabase) {
-    const { data, error } = await supabase
+    const existingRes = await supabase
       .from("orders")
-      .update({ status })
+      .select("id, status, items")
+      .eq("id", orderId)
+      .maybeSingle();
+
+    const unpacked = existingRes.data
+      ? unpackOrderRowMetadata<DbOrderItem & Record<string, unknown>>(existingRes.data)
+      : { items: [], meta: {} };
+
+    if (
+      existingRes.data?.status === "cancelled" ||
+      unpacked.meta.order_status?.toUpperCase() === "CANCELLED"
+    ) {
+      throw new Error(
+        "Order was cancelled by the customer during the 2-minute cooling window."
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    const resolvedPrepMins =
+      typeof prepMins === "number" && Number.isFinite(prepMins) && prepMins > 0
+        ? Math.round(prepMins)
+        : unpacked.meta.prep_mins ?? 15;
+
+    const nextMeta = {
+      ...unpacked.meta,
+      prep_mins: resolvedPrepMins,
+      prep_mode: "standard" as const,
+      ...(status === "accepted" && !unpacked.meta.accepted_at
+        ? { accepted_at: nowIso }
+        : {}),
+      ...(status === "ready" ? { ready_at: nowIso } : {}),
+      order_status:
+        status === "accepted"
+          ? "RESTAURANT_ACCEPTED"
+          : status === "preparing" || status === "ready"
+            ? "PREPARING"
+            : status === "picked_up"
+              ? "PICKED_UP"
+              : status === "delivered"
+                ? "DELIVERED"
+                : "ORDER_PLACED",
+    };
+
+    const packedItems =
+      unpacked.items.length > 0
+        ? packItemsWithOrderMeta(unpacked.items, nextMeta)
+        : undefined;
+
+    const fullPayload: Record<string, unknown> = {
+      status,
+      prep_mins: resolvedPrepMins,
+      ...(packedItems ? { items: packedItems } : {}),
+    };
+
+    let { data, error } = await supabase
+      .from("orders")
+      .update(fullPayload)
       .eq("id", orderId)
       .select()
       .single();
+
+    if (error && isSchemaColumnError(error)) {
+      const retry = await supabase
+        .from("orders")
+        .update({
+          status,
+          ...(packedItems ? { items: packedItems } : {}),
+        })
+        .eq("id", orderId)
+        .select()
+        .single();
+      data = retry.data;
+      error = retry.error;
+    }
+
+    if (error && error.code === "23514" && status === "cancelled" && packedItems) {
+      const cancelFallback = await supabase
+        .from("orders")
+        .update({ items: packedItems })
+        .eq("id", orderId)
+        .select()
+        .single();
+      data = cancelFallback.data;
+      error = cancelFallback.error;
+    }
+
+    if (error && isPermissionDeniedError(error)) {
+      const retry = await supabase
+        .from("orders")
+        .update({
+          status,
+          prep_mins: resolvedPrepMins,
+        })
+        .eq("id", orderId)
+        .select()
+        .single();
+      data = retry.data;
+      error = retry.error;
+
+      if (error && isSchemaColumnError(error)) {
+        const minRetry = await supabase
+          .from("orders")
+          .update({ status })
+          .eq("id", orderId)
+          .select()
+          .single();
+        data = minRetry.data;
+        error = minRetry.error;
+      }
+    }
+
     if (error) throw new Error(error.message);
-    return { ...(data as DbOrder), platform_fee: 15 };
+    return hydrateDbOrder(data);
   }
 
   const orders = readJsonStorage<DbOrder[]>(LS_ORDERS_KEY, []);
+  const nowIso = new Date().toISOString();
   const nextOrders = orders.map((o) =>
-    o.id === orderId ? { ...o, status } : o
+    o.id === orderId
+      ? {
+          ...o,
+          status,
+          ...(typeof prepMins === "number" && prepMins > 0 ? { prep_mins: prepMins } : {}),
+          ...(status === "accepted" && !o.accepted_at ? { accepted_at: nowIso } : {}),
+        }
+      : o
   );
   writeJsonStorage(LS_ORDERS_KEY, nextOrders);
   const updated = nextOrders.find((o) => o.id === orderId) ?? null;
@@ -983,16 +1163,66 @@ export async function markOrderPaymentCollected(orderId: string): Promise<void> 
     return;
   }
 
-  const { data, error } = await supabase
+  const { data: existing, error: fetchErr } = await supabase
     .from("orders")
-    .update({ payment_status: "paid" })
+    .select("id, status, items")
+    .eq("id", orderId)
+    .maybeSingle();
+
+  if (fetchErr) throw new Error(fetchErr.message);
+  if (!existing) throw new Error("Order not found.");
+
+  const unpacked = unpackOrderRowMetadata<DbOrderItem & Record<string, unknown>>(existing);
+  const payMethod = unpacked.meta.payment_method ?? "upi_delivery";
+  const payStatus = unpacked.meta.payment_status ?? "pending";
+  if (
+    existing.status !== "delivered" ||
+    !["cod", "upi_delivery"].includes(payMethod) ||
+    payStatus !== "pending"
+  ) {
+    throw new Error("Only delivered cash or UPI-on-delivery orders with pending payment can be collected.");
+  }
+
+  const packedItems = packItemsWithOrderMeta(unpacked.items, {
+    ...unpacked.meta,
+    payment_status: "paid",
+  });
+
+  let { data, error } = await supabase
+    .from("orders")
+    .update({ items: packedItems, payment_status: "paid" })
     .eq("id", orderId)
     .eq("status", "delivered")
-    .eq("payment_status", "pending")
-    .in("payment_method", ["cod", "upi_delivery"])
     .select("id")
     .maybeSingle();
-  if (error) throw new Error(error.message);
+
+  if (error && isSchemaColumnError(error)) {
+    const retry = await supabase
+      .from("orders")
+      .update({ items: packedItems })
+      .eq("id", orderId)
+      .eq("status", "delivered")
+      .select("id")
+      .maybeSingle();
+    data = retry.data;
+    error = retry.error;
+  }
+
+  if (error && isPermissionDeniedError(error)) {
+    const retry = await supabase
+      .from("orders")
+      .update({ payment_status: "paid" })
+      .eq("id", orderId)
+      .eq("status", "delivered")
+      .select("id")
+      .maybeSingle();
+    data = retry.data;
+    error = retry.error;
+  }
+
+  if (error) {
+    throw new Error(error.message);
+  }
   if (!data) throw new Error("Only delivered cash or UPI-on-delivery orders can be reconciled.");
 }
 
@@ -1016,6 +1246,14 @@ export async function insertOrder(input: InsertOrderInput): Promise<{
   const deliveryFee = Math.max(0, Number(input.delivery_fee ?? 0));
   const verifiedGrandTotal = verifiedFoodTotal + enforcedPlatformFee + deliveryFee;
 
+  const packedItems = packItemsWithOrderMeta(input.items, {
+    payment_method: "cod",
+    payment_status: "pending",
+    prep_mins: 15,
+    prep_mode: "standard",
+    delivery_fee: deliveryFee,
+  });
+
   const supabase = createSupabaseBrowserClient();
   // Only insert into Postgres when the target restaurant is a persisted Supabase UUID row
   if (supabase && UUID_REGEX.test(input.restaurant_id)) {
@@ -1026,7 +1264,7 @@ export async function insertOrder(input: InsertOrderInput): Promise<{
         customer_name: input.customer_name.trim(),
         customer_phone: input.customer_phone.trim(),
         delivery_address: input.delivery_address.trim(),
-        items: input.items,
+        items: packedItems,
         food_total: verifiedFoodTotal,
         platform_fee: enforcedPlatformFee,
         grand_total: verifiedGrandTotal,
@@ -1040,7 +1278,7 @@ export async function insertOrder(input: InsertOrderInput): Promise<{
     }
 
     return {
-      order: { ...(data as DbOrder), platform_fee: 15 },
+      order: hydrateDbOrder(data),
       mode: "supabase",
     };
   }
@@ -1056,6 +1294,9 @@ export async function insertOrder(input: InsertOrderInput): Promise<{
     food_total: verifiedFoodTotal,
     platform_fee: 15,
     grand_total: verifiedGrandTotal,
+    payment_method: "cod",
+    payment_status: "pending",
+    prep_mins: 15,
     status: "new",
     created_at: new Date().toISOString(),
   };
@@ -1093,8 +1334,7 @@ export function subscribeToRestaurantOrders(
           filter: `restaurant_id=eq.${restaurantId}`,
         },
         (payload) => {
-          const order = { ...(payload.new as DbOrder), platform_fee: 15 as const };
-          callbacks.onNewOrder(order);
+          callbacks.onNewOrder(hydrateDbOrder(payload.new));
         }
       )
       .on(
@@ -1106,8 +1346,7 @@ export function subscribeToRestaurantOrders(
           filter: `restaurant_id=eq.${restaurantId}`,
         },
         (payload) => {
-          const order = { ...(payload.new as DbOrder), platform_fee: 15 as const };
-          callbacks.onOrderUpdated(order);
+          callbacks.onOrderUpdated(hydrateDbOrder(payload.new));
         }
       )
       .subscribe((status) => {
@@ -1302,6 +1541,8 @@ function mapPartnerStatusToCustomerStage(
       return "COURIER_EN_ROUTE";
     case "delivered":
       return "DELIVERED";
+    case "cancelled":
+      return "CANCELLED";
     default:
       return "ORDER_CONFIRMED";
   }
@@ -1328,7 +1569,8 @@ function dbOrderToNetBiteOrder(
     } | null;
   }
 ): NetBiteOrder {
-  const items = (row.items ?? []).map((it) => ({
+  const hydrated = hydrateDbOrder(row);
+  const items = hydrated.items.map((it) => ({
     menu_item_id: it.menu_item_id,
     name: it.name,
     offline_price: Number(it.offline_price),
@@ -1336,8 +1578,8 @@ function dbOrderToNetBiteOrder(
     quantity: Number(it.quantity),
     is_veg: Boolean(it.is_veg),
   }));
-  const itemTotal = Number(row.food_total);
-  const grandTotal = Number(row.grand_total);
+  const itemTotal = Number(hydrated.food_total);
+  const grandTotal = Number(hydrated.grand_total);
   const deliveryFee = Math.max(0, grandTotal - itemTotal - NETBITE_FLAT_PLATFORM_FEE);
   const otherItemTotal = items.reduce(
     (s, i) => s + i.other_app_price * i.quantity,
@@ -1347,14 +1589,14 @@ function dbOrderToNetBiteOrder(
   const otherAppsTotal = otherItemTotal + qtyCount * 12 + 45 + deliveryFee;
 
   return {
-    id: row.id,
+    id: hydrated.id,
     user_id: null,
-    restaurant_id: row.restaurant_id,
+    restaurant_id: hydrated.restaurant_id,
     restaurant_name: row.restaurant?.name ?? "NetBite Partner Kitchen",
     zone_label: row.restaurant?.area ?? "Chennai",
-    customer_name: row.customer_name,
-    customer_phone: row.customer_phone,
-    delivery_address: row.delivery_address,
+    customer_name: hydrated.customer_name,
+    customer_phone: hydrated.customer_phone,
+    delivery_address: hydrated.delivery_address,
     items,
     item_total: itemTotal,
     platform_fee: 15,
@@ -1364,10 +1606,10 @@ function dbOrderToNetBiteOrder(
     grand_total: grandTotal,
     other_apps_total: otherAppsTotal,
     savings: Math.max(0, otherAppsTotal - grandTotal),
-    status: mapPartnerStatusToCustomerStage(row.status),
-    live_status: row.status,
-    payment_method: "upi_delivery",
-    created_at: row.created_at,
+    status: mapPartnerStatusToCustomerStage(hydrated.status),
+    live_status: hydrated.status,
+    payment_method: hydrated.payment_method === "cod" ? "cod" : "upi_delivery",
+    created_at: hydrated.created_at,
   };
 }
 
@@ -1416,18 +1658,19 @@ export async function fetchCustomerOrderHistory(): Promise<{
 
         if (Array.isArray(dbRows)) {
           for (const raw of dbRows) {
+            const hydrated = hydrateDbOrder(raw);
             const row = raw as DbOrder & {
               restaurant?: { name?: string; area?: string } | null;
             };
-            const existing = mergedMap.get(row.id);
+            const existing = mergedMap.get(hydrated.id);
             if (existing) {
-              mergedMap.set(row.id, {
+              mergedMap.set(hydrated.id, {
                 ...existing,
-                live_status: row.status,
-                status: mapPartnerStatusToCustomerStage(row.status),
+                live_status: hydrated.status,
+                status: mapPartnerStatusToCustomerStage(hydrated.status),
               });
             } else {
-              mergedMap.set(row.id, dbOrderToNetBiteOrder(row));
+              mergedMap.set(hydrated.id, dbOrderToNetBiteOrder(row));
             }
           }
         }
@@ -1440,16 +1683,17 @@ export async function fetchCustomerOrderHistory(): Promise<{
       if (localUuidIds.length > 0) {
         const { data: statusRows } = await supabase
           .from("orders")
-          .select("id, status")
+          .select("id, status, items")
           .in("id", localUuidIds.slice(0, 30));
         if (Array.isArray(statusRows)) {
-          for (const s of statusRows as Array<{ id: string; status: PartnerOrderStatus }>) {
-            const existing = mergedMap.get(s.id);
+          for (const rawStatus of statusRows) {
+            const hydrated = hydrateDbOrder(rawStatus);
+            const existing = mergedMap.get(hydrated.id);
             if (existing) {
-              mergedMap.set(s.id, {
+              mergedMap.set(hydrated.id, {
                 ...existing,
-                live_status: s.status,
-                status: mapPartnerStatusToCustomerStage(s.status),
+                live_status: hydrated.status,
+                status: mapPartnerStatusToCustomerStage(hydrated.status),
               });
             }
           }

@@ -128,13 +128,43 @@ export interface NetBiteOrder {
   grand_total: number;
   other_apps_total: number;
   savings: number;
-  status: "ORDER_CONFIRMED" | "KITCHEN_PREPARING" | "COURIER_EN_ROUTE" | "DELIVERED";
-  live_status?: "new" | "accepted" | "preparing" | "ready" | "picked_up" | "delivered";
-  payment_method?: "upi_delivery" | "cod";
+  status:
+    | "ORDER_CONFIRMED"
+    | "KITCHEN_PREPARING"
+    | "COURIER_EN_ROUTE"
+    | "DELIVERED"
+    | "CANCELLED";
+  live_status?:
+    | "new"
+    | "accepted"
+    | "preparing"
+    | "ready"
+    | "picked_up"
+    | "delivered"
+    | "cancelled";
+  payment_method?: "upi_delivery" | "cod" | "razorpay";
+  payment_status?: "pending" | "paid" | "failed" | "refunded";
+  prep_mode?: "instant" | "standard";
+  prep_mins?: number;
+  accepted_at?: string;
+  cancelled_at?: string;
+  cancel_reason?: string;
   created_at: string;
 }
 
 export const NETBITE_FLAT_PLATFORM_FEE = 15;
+export const NETBITE_COOLING_WINDOW_SECS = 120;
+
+export function getCoolingWindowRemainingSecs(
+  createdAtIso: string | null | undefined,
+  nowMs: number = Date.now()
+): number {
+  if (!createdAtIso) return 0;
+  const createdMs = Date.parse(createdAtIso);
+  if (Number.isNaN(createdMs)) return 0;
+  const elapsedSecs = Math.max(0, Math.floor((nowMs - createdMs) / 1000));
+  return Math.max(0, NETBITE_COOLING_WINDOW_SECS - elapsedSecs);
+}
 
 /** Computes transparent at-cost direct bike courier fare from road-adjusted distance. */
 export function calcCourierFee(distKm: number): number {

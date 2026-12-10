@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { AnimatePresence, motion } from "framer-motion";
 import {
@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { LocationDetector } from "@/components/LocationDetector";
+import type { LocationProbeSnapshot } from "@/components/LocationAccuracyMap";
 import { SupabaseAuthCard } from "@/components/SupabaseAuthCard";
 import type { ChennaiZone } from "@/lib/netbite-data";
 import {
@@ -27,7 +28,9 @@ interface NavbarProps {
   selectedZone: ChennaiZone;
   detectingLocation: boolean;
   locationFeedback: LocationFeedback | null;
+  lastLocationProbe?: LocationProbeSnapshot | null;
   onDetectCurrentLocation: () => Promise<boolean>;
+  onPickMapCoords?: (lat: number, lng: number) => void;
   onSelectPresetZone: (zone: ChennaiZone) => void;
   onSelectSearchedPlace: (place: GeocodeSearchCandidate) => void;
   onSearchLocations: (query: string) => Promise<GeocodeSearchCandidate[]>;
@@ -39,7 +42,9 @@ export function Navbar({
   selectedZone,
   detectingLocation,
   locationFeedback,
+  lastLocationProbe,
   onDetectCurrentLocation,
+  onPickMapCoords,
   onSelectPresetZone,
   onSelectSearchedPlace,
   onSearchLocations,
@@ -49,6 +54,20 @@ export function Navbar({
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const { user, isSupabaseConnected, signOut } = useGoogleAuth();
   const { orders: orderHistory } = useCustomerOrderHistory();
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    let cancelled = false;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("auth_error")) {
+      queueMicrotask(() => {
+        if (!cancelled) setAuthModalOpen(true);
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   async function handleAccountButton() {
     if (user) {
@@ -117,7 +136,9 @@ export function Navbar({
               selectedZone={selectedZone}
               detecting={detectingLocation}
               feedback={locationFeedback}
+              lastProbe={lastLocationProbe}
               onDetectCurrent={onDetectCurrentLocation}
+              onPickCoords={onPickMapCoords}
               onSelectPreset={onSelectPresetZone}
               onSelectPlace={onSelectSearchedPlace}
               onSearchLocations={onSearchLocations}

@@ -12,6 +12,8 @@ export interface SelectedLocation {
   lng: number;
   isCurrentLocation?: boolean;
   hasUserSelected?: boolean;
+  detectionMethod?: "gps" | "ip" | "search";
+  accuracyMeters?: number;
 }
 
 interface LocationState {

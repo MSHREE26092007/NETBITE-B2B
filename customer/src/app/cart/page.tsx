@@ -3,12 +3,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { LocateFixed, Navigation } from "lucide-react";
+import { AlertCircle, Banknote, CheckCircle2, LocateFixed, Lock, Navigation, QrCode } from "lucide-react";
 import { BillPanel } from "@/components/bill-breakdown";
 import { ComparePanel } from "@/components/compare-panel";
+import { LocationAccuracyMap } from "@/components/LocationAccuracyMap";
+import { SupabaseAuthCard } from "@/components/SupabaseAuthCard";
 import { Button, Input, Label } from "@/components/ui";
 import { detectCustomerLocation } from "@/lib/client-location";
 import { buildBill, PLATFORM_FEE } from "@/lib/pricing";
+import { saveOrderToCustomerHistory } from "@/lib/supabase";
+import { useGoogleAuth } from "@/lib/supabase/netbite-hooks";
 import { useCart } from "@/store/cart";
 import { useLocationStore } from "@/store/location";
 import { formatINR } from "@/lib/utils";
@@ -40,27 +44,53 @@ interface LiveDeliveryEstimate {
   pickupStreet?: string;
   dropStreet?: string;
   routeSource?: "osrm" | "estimated";
+  quoteToken?: string;
   note?: string;
 }
 
 export default function CartPage() {
   const router = useRouter();
   const cart = useCart();
+  const { user, loading: authLoading } = useGoogleAuth();
   const selectedLoc = useLocationStore((s) => s.location);
   const setLocation = useLocationStore((s) => s.setLocation);
   const [paying, setPaying] = useState(false);
   const [locating, setLocating] = useState(false);
   const [locNote, setLocNote] = useState<string | null>(null);
   const [line1, setLine1] = useState("");
-  const [area, setArea] = useState(selectedLoc.area || "");
-  const [customerName, setCustomerName] = useState("");
-  const [customerPhone, setCustomerPhone] = useState("");
+  const [areaDraft, setArea] = useState<string | null>(null);
+  const [customerNameDraft, setCustomerName] = useState<string | null>(null);
+  const [customerPhoneDraft, setCustomerPhone] = useState<string | null>(null);
+  const area = areaDraft ?? selectedLoc.area ?? "";
+  const customerName = customerNameDraft ?? user?.name ?? "";
+  const customerPhone = customerPhoneDraft ?? user?.phone ?? "";
+  const [paymentMethod, setPaymentMethod] = useState<
+    "upi_delivery" | "cod" | "razorpay"
+  >("upi_delivery");
+  const [razorpayConfigured, setRazorpayConfigured] = useState(false);
+  const [checkoutError, setCheckoutError] = useState<string | null>(null);
   const customerLat = selectedLoc.lat;
   const customerLng = selectedLoc.lng;
   const [liveEstimate, setLiveEstimate] = useState<LiveDeliveryEstimate | null>(
     null
   );
   const autoChecked = useRef(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/payments/razorpay", { cache: "no-store" })
+      .then((r) => (r.ok ? (r.json() as Promise<{ configured?: boolean }>) : null))
+      .then((d) => {
+        if (!cancelled && d?.configured) {
+          setRazorpayConfigured(true);
+          setPaymentMethod("razorpay");
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     if (autoChecked.current || selectedLoc.hasUserSelected) return;
@@ -75,10 +105,6 @@ export default function CartPage() {
       cancelled = true;
     };
   }, [selectedLoc.hasUserSelected, setLocation]);
-
-  useEffect(() => {
-    if (selectedLoc.area) setArea(selectedLoc.area);
-  }, [selectedLoc.area]);
 
   async function refreshLocation() {
     setLocating(true);
@@ -120,6 +146,7 @@ export default function CartPage() {
             pickupStreet: d.pickupStreet,
             dropStreet: d.dropStreet,
             routeSource: d.routeSource,
+            quoteToken: typeof d.quoteToken === "string" ? d.quoteToken : undefined,
             note: d.note,
           });
         }
@@ -162,11 +189,29 @@ export default function CartPage() {
 
   async function checkout() {
     if (!displayBill || !cart.restaurantId) return;
+    if (!user) {
+      setCheckoutError("Please sign in or create an account before placing an order.");
+      return;
+    }
+    if (customerName.trim().length < 2) {
+      setCheckoutError("Enter your contact name (at least 2 characters).");
+      return;
+    }
+    const digits = customerPhone.replace(/\D/g, "").slice(-10);
+    if (!/^[6-9]\d{9}$/.test(digits)) {
+      setCheckoutError("Enter a valid 10-digit Indian mobile number.");
+      return;
+    }
+    if (line1.trim().length < 5) {
+      setCheckoutError("Enter a complete street / hostel / house delivery address.");
+      return;
+    }
+    setCheckoutError(null);
     setPaying(true);
     try {
       const drop_address = {
-        line1,
-        area,
+        line1: line1.trim(),
+        area: area.trim(),
         city: selectedLoc.city || "Chennai",
         lat: customerLat,
         lng: customerLng,
@@ -177,8 +222,8 @@ export default function CartPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           restaurant_id: cart.restaurantId,
-          customer_name: customerName,
-          customer_phone: customerPhone,
+          customer_name: customerName.trim(),
+          customer_phone: `+91${digits}`,
           items: cart.items,
           item_total: displayBill.itemTotal,
           gst_amount: displayBill.gstAmount,
@@ -190,33 +235,100 @@ export default function CartPage() {
           customer_lng: customerLng,
           estimated_savings: displayBill.estimatedSavings,
           prep_mins: cart.prepMins,
+          payment_method: paymentMethod,
+          delivery_quote_token: liveEstimate?.quoteToken,
         }),
       });
       const createPayload = await createRes.json();
       if (!createRes.ok) {
         throw new Error(createPayload.error ?? "Order create failed");
       }
-      const { order } = createPayload;
+      const { order } = createPayload as {
+        order?: {
+          id?: string;
+          item_total?: number;
+          delivery_fee?: number;
+          grand_total?: number;
+          estimated_savings?: number;
+          prep_mins?: number;
+          created_at?: string;
+        };
+      };
       if (!order?.id) throw new Error("Order create failed");
+
+      const orderId = order.id;
+      const placedSnapshot = {
+        id: orderId,
+        user_id: user.id ?? null,
+        restaurant_id: cart.restaurantId,
+        restaurant_name: cart.restaurantName || "NetBite Partner Kitchen",
+        zone_label: area || selectedLoc.city || "Chennai",
+        customer_name: customerName.trim(),
+        customer_phone: `+91${digits}`,
+        delivery_address: [drop_address.line1, drop_address.area, drop_address.city]
+          .filter(Boolean)
+          .join(", "),
+        items: cart.items.map((item) => ({
+          menu_item_id: item.menu_item_id,
+          name: item.name,
+          offline_price: Number(item.offline_price),
+          other_app_price: Math.round(Number(item.offline_price) * 1.32),
+          quantity: Number(item.quantity),
+          is_veg: Boolean(item.is_veg),
+        })),
+        item_total: Number(order.item_total ?? displayBill.itemTotal),
+        platform_fee: 15 as const,
+        markup_fee: 0 as const,
+        tip_fee: 0 as const,
+        delivery_fee: Number(order.delivery_fee ?? displayBill.deliveryFee),
+        grand_total: Number(order.grand_total ?? displayBill.grandTotal),
+        other_apps_total: displayBill.aggregatorCompareTotal,
+        savings: Number(order.estimated_savings ?? displayBill.estimatedSavings),
+        status: "ORDER_CONFIRMED" as const,
+        live_status: "new" as const,
+        payment_method: paymentMethod,
+        prep_mode: "standard" as const,
+        prep_mins: Number(order.prep_mins ?? cart.prepMins ?? 15),
+        created_at: order.created_at ?? new Date().toISOString(),
+      };
+
+      const completeOrderRedirect = (payStatus: "pending" | "paid") => {
+        saveOrderToCustomerHistory({
+          ...placedSnapshot,
+          payment_status: payStatus,
+        });
+        fetch("/api/zoho/sync-order", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ orderId }),
+        }).catch(() => {});
+        cart.clear();
+        router.push(`/orders/${orderId}`);
+      };
+
+      if (paymentMethod === "upi_delivery" || paymentMethod === "cod") {
+        completeOrderRedirect("pending");
+        return;
+      }
 
       const payRes = await fetch("/api/payments/razorpay", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "create",
-          orderId: order.id,
+          orderId,
         }),
       });
       const pay = await payRes.json();
       if (!payRes.ok) throw new Error(pay.error ?? "Payment setup failed");
 
       if (pay.demo) {
-      const verifyRes = await fetch("/api/payments/razorpay", {
+        const verifyRes = await fetch("/api/payments/razorpay", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "verify",
-            orderId: order.id,
+            orderId,
             razorpay_order_id: pay.razorpayOrderId,
             razorpay_payment_id: `pay_demo_${Date.now()}`,
           }),
@@ -225,8 +337,7 @@ export default function CartPage() {
           const verifyPayload = await verifyRes.json();
           throw new Error(verifyPayload.error ?? "Demo payment verification failed");
         }
-        cart.clear();
-        router.push(`/orders/${order.id}`);
+        completeOrderRedirect("paid");
         return;
       }
 
@@ -250,24 +361,27 @@ export default function CartPage() {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               action: "verify",
-              orderId: order.id,
+              orderId,
               ...response,
             }),
           });
           if (!verifyRes.ok) {
             const verifyPayload = await verifyRes.json();
-            alert(verifyPayload.error ?? "Payment could not be verified. Please contact support.");
+            setCheckoutError(
+              verifyPayload.error ?? "Payment could not be verified. Please contact support."
+            );
             return;
           }
-          cart.clear();
-          router.push(`/orders/${order.id}`);
+          completeOrderRedirect("paid");
         },
         theme: { color: "#10B981" },
       });
       rzp.open();
     } catch (e) {
       console.error(e);
-      alert("Checkout failed. Please try again.");
+      setCheckoutError(
+        e instanceof Error ? e.message : "Checkout failed. Please try again."
+      );
     } finally {
       setPaying(false);
     }
@@ -380,6 +494,48 @@ export default function CartPage() {
           </p>
         )}
 
+        <div className="mb-3">
+          <LocationAccuracyMap
+            lat={customerLat}
+            lng={customerLng}
+            label={selectedLoc.label}
+            accuracyMeters={selectedLoc.accuracyMeters}
+            detectionMethod={selectedLoc.detectionMethod}
+            onPickCoords={(pickedLat, pickedLng) => {
+              setLocation({
+                ...selectedLoc,
+                label: "Pinned Drop Spot",
+                area: "Pinned Drop Spot",
+                lat: pickedLat,
+                lng: pickedLng,
+                isCurrentLocation: false,
+                hasUserSelected: true,
+                detectionMethod: "search",
+                accuracyMeters: undefined,
+              });
+              setLocNote(`Pin moved to ${pickedLat.toFixed(4)}, ${pickedLng.toFixed(4)}`);
+              fetch(`/api/geocode?lat=${pickedLat}&lng=${pickedLng}`)
+                .then((r) => (r.ok ? (r.json() as Promise<{ label?: string; area?: string; city?: string }>) : null))
+                .then((g) => {
+                  if (!g?.area) return;
+                  setLocation({
+                    label: g.label || g.area,
+                    area: g.area,
+                    city: g.city || "Chennai",
+                    lat: pickedLat,
+                    lng: pickedLng,
+                    isCurrentLocation: false,
+                    hasUserSelected: true,
+                    detectionMethod: "search",
+                  });
+                })
+                .catch(() => {});
+            }}
+            compact
+            theme="light"
+          />
+        </div>
+
         <Label>Address line</Label>
         <Input
           placeholder="House / Flat no., Building, Street"
@@ -419,17 +575,114 @@ export default function CartPage() {
 
       <ComparePanel bill={displayBill} />
 
-      <Button
-        size="lg"
-        className="w-full"
-        disabled={paying}
-        onClick={checkout}
-      >
-        {paying ? "Processing…" : `Pay ${formatINR(displayBill.grandTotal)} via UPI`}
-      </Button>
-      <p className="text-center text-xs text-slate-500">
-        Razorpay UPI checkout
-      </p>
+      {authLoading ? (
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 text-xs text-slate-600">
+          Checking your NetBite account…
+        </div>
+      ) : !user ? (
+        <div className="space-y-3 rounded-2xl border border-[#262626] bg-[#161616] p-4 text-white">
+          <div>
+            <p className="inline-flex items-center gap-1.5 font-mono text-xs font-bold uppercase tracking-wider text-[#B8FF3B]">
+              <Lock className="h-3.5 w-3.5" />
+              Create Account or Sign In to Unlock Payment
+            </p>
+            <p className="mt-1 text-xs text-[#A1A1AA]">
+              Sign in with Google or create your account below before choosing your payment method and placing the order.
+            </p>
+          </div>
+          <SupabaseAuthCard
+            defaultTab="password"
+            defaultMode="signup"
+            redirectPath="/cart"
+            onAuthenticated={() => setCheckoutError(null)}
+          />
+        </div>
+      ) : (
+        <>
+          <div className="flex items-center justify-between gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-900">
+            <span className="inline-flex items-center gap-1.5 font-semibold">
+              <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+              Signed in as {user.name ?? user.email ?? user.phone}
+            </span>
+            <span className="font-mono text-[10px] font-bold uppercase text-emerald-700">
+              Account Active
+            </span>
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-white p-3.5">
+            <p className="mb-2 text-xs font-bold text-slate-900">Payment Method</p>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setPaymentMethod("upi_delivery")}
+                className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                  paymentMethod === "upi_delivery"
+                    ? "border-emerald-600 bg-emerald-50 text-emerald-800"
+                    : "border-slate-200 bg-slate-50 text-slate-600"
+                }`}
+              >
+                <QrCode className="h-3.5 w-3.5" />
+                UPI QR on Delivery
+              </button>
+              <button
+                type="button"
+                onClick={() => setPaymentMethod("cod")}
+                className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                  paymentMethod === "cod"
+                    ? "border-emerald-600 bg-emerald-50 text-emerald-800"
+                    : "border-slate-200 bg-slate-50 text-slate-600"
+                }`}
+              >
+                <Banknote className="h-3.5 w-3.5" />
+                Cash on Delivery
+              </button>
+              {razorpayConfigured && (
+                <button
+                  type="button"
+                  onClick={() => setPaymentMethod("razorpay")}
+                  className={`col-span-2 flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                    paymentMethod === "razorpay"
+                      ? "border-emerald-600 bg-emerald-50 text-emerald-800"
+                      : "border-slate-200 bg-slate-50 text-slate-600"
+                  }`}
+                >
+                  Pay Online Now (Razorpay UPI / Card)
+                </button>
+              )}
+            </div>
+          </div>
+
+          {checkoutError && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-700"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{checkoutError}</span>
+            </div>
+          )}
+
+          <Button
+            size="lg"
+            className="w-full"
+            disabled={paying}
+            onClick={checkout}
+          >
+            {paying
+              ? "Processing…"
+              : paymentMethod === "razorpay"
+                ? `Pay ${formatINR(displayBill.grandTotal)} via Razorpay`
+                : paymentMethod === "cod"
+                  ? `Confirm COD Order · ${formatINR(displayBill.grandTotal)}`
+                  : `Confirm UPI-on-Delivery · ${formatINR(displayBill.grandTotal)}`}
+          </Button>
+          <p className="text-center text-xs text-slate-500">
+            {paymentMethod === "razorpay"
+              ? "Razorpay UPI checkout"
+              : "Bill stays UNPAID until you pay the courier on arrival"}
+          </p>
+        </>
+      )}
     </div>
   );
 }

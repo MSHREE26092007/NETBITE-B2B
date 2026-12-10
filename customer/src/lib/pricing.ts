@@ -68,7 +68,7 @@ function swiggyDeliveryFee(km: number): number {
   if (km <= 2) return 49;
   if (km <= 4) return 59;
   if (km <= 6) return 69;
-  return 79;
+  return Math.round(79 + Math.ceil(km - 6) * 12);
 }
 
 function zomatoDeliveryFee(km: number): number {
@@ -76,7 +76,7 @@ function zomatoDeliveryFee(km: number): number {
   if (km <= 2) return 35;
   if (km <= 4) return 50;
   if (km <= 6) return 59;
-  return 69;
+  return Math.round(69 + Math.ceil(km - 6) * 10);
 }
 
 /**

@@ -19,8 +19,9 @@ interface OsrmResponse {
   }>;
 }
 
-const routeCache = new Map<string, { ts: number; route: RoadRoute }>();
+const routeCache = new Map<string, { ts: number; ttlMs: number; route: RoadRoute }>();
 const ROUTE_CACHE_TTL_MS = 10 * 60 * 1000;
+const FALLBACK_CACHE_TTL_MS = 60 * 1000;
 
 /**
  * Fetches actual OpenStreetMap road distance and travel duration via the keyless OSRM API.
@@ -34,7 +35,7 @@ export async function getRoadRoute(
 ): Promise<RoadRoute> {
   const key = `${pickupLat.toFixed(4)},${pickupLng.toFixed(4)}->${dropLat.toFixed(4)},${dropLng.toFixed(4)}`;
   const cached = routeCache.get(key);
-  if (cached && Date.now() - cached.ts < ROUTE_CACHE_TTL_MS) {
+  if (cached && Date.now() - cached.ts < cached.ttlMs) {
     return cached.route;
   }
 
@@ -53,7 +54,7 @@ export async function getRoadRoute(
     const url = `https://router.project-osrm.org/route/v1/driving/${coords}?overview=false`;
     const res = await fetch(url, {
       headers: { "User-Agent": "LocalPlateApp/1.0" },
-      signal: AbortSignal.timeout(4500),
+      signal: AbortSignal.timeout(6000),
     });
 
     if (res.ok) {
@@ -73,7 +74,7 @@ export async function getRoadRoute(
           dropStreet: data.waypoints?.[1]?.name || undefined,
           source: "osrm",
         };
-        routeCache.set(key, { ts: Date.now(), route });
+        routeCache.set(key, { ts: Date.now(), ttlMs: ROUTE_CACHE_TTL_MS, route });
         return route;
       }
     }
@@ -82,9 +83,11 @@ export async function getRoadRoute(
   }
 
   const fallbackKm = Math.round(straightKm * 1.35 * 100) / 100;
-  return {
+  const fallbackRoute: RoadRoute = {
     distanceKm: fallbackKm,
     rideMins: Math.max(8, Math.round(fallbackKm * 3.5)),
     source: "estimated",
   };
+  routeCache.set(key, { ts: Date.now(), ttlMs: FALLBACK_CACHE_TTL_MS, route: fallbackRoute });
+  return fallbackRoute;
 }

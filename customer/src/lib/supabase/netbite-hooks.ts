@@ -70,7 +70,11 @@ function mapDbRestaurantToStorefront(
     address: `${r.area}, Chennai`,
     lat: zoneMatch.lat,
     lng: zoneMatch.lng,
-    prep_mins: 18,
+    prep_mins:
+      r.id === "b0bda000-1111-4000-8000-000000000001" ||
+      r.name.toLowerCase().includes("netbite live kitchen")
+        ? 15
+        : 18,
     rating: 4.8,
     verified_menu: true,
     is_veg_only:
@@ -91,6 +95,34 @@ function mapDbRestaurantToStorefront(
   };
 }
 
+function toAuthUser(u: {
+  id: string;
+  email?: string;
+  phone?: string;
+  user_metadata?: Record<string, unknown>;
+}): AuthUser {
+  const metaName =
+    typeof u.user_metadata?.full_name === "string"
+      ? u.user_metadata.full_name
+      : typeof u.user_metadata?.name === "string"
+        ? u.user_metadata.name
+        : undefined;
+  const metaPhone =
+    u.phone ||
+    (typeof u.user_metadata?.phone === "string" ? u.user_metadata.phone : undefined);
+  const metaAvatar =
+    typeof u.user_metadata?.avatar_url === "string"
+      ? u.user_metadata.avatar_url
+      : undefined;
+  return {
+    id: u.id,
+    email: u.email,
+    phone: metaPhone,
+    name: metaName,
+    avatarUrl: metaAvatar,
+  };
+}
+
 /**
  * Supabase + Google OAuth hook.
  */
@@ -102,7 +134,7 @@ export function useGoogleAuth() {
   useEffect(() => {
     const supabase = createSupabaseBrowserClient();
     if (!supabase) {
-      setLoading(false);
+      queueMicrotask(() => setLoading(false));
       return;
     }
 
@@ -110,32 +142,38 @@ export function useGoogleAuth() {
       .then((enabled) => setGoogleEnabled(enabled))
       .catch(() => setGoogleEnabled(null));
 
-    supabase.auth.getUser().then(({ data }) => {
-      if (data.user) {
-        setUser({
-          id: data.user.id,
-          email: data.user.email,
-          phone: data.user.phone,
-          name: data.user.user_metadata?.full_name,
-          avatarUrl: data.user.user_metadata?.avatar_url,
-        });
+    const finishLoadUser = () =>
+      supabase.auth.getUser().then(({ data }) => {
+        if (data.user) {
+          setUser(toAuthUser(data.user));
+        }
+        setLoading(false);
+      });
+
+    // Fallback: if Supabase OAuth redirected to /?code=... instead of /auth/callback
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      const oauthCode = url.searchParams.get("code");
+      if (oauthCode) {
+        url.searchParams.delete("code");
+        window.history.replaceState({}, "", url.pathname + url.search + url.hash);
+        void supabase.auth
+          .exchangeCodeForSession(oauthCode)
+          .catch(() => null)
+          .finally(() => {
+            void finishLoadUser();
+          });
+      } else {
+        void finishLoadUser();
       }
-      setLoading(false);
-    });
+    } else {
+      void finishLoadUser();
+    }
 
     const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
       const u = session?.user;
-      setUser(
-        u
-          ? {
-              id: u.id,
-              email: u.email,
-              phone: u.phone,
-              name: u.user_metadata?.full_name,
-              avatarUrl: u.user_metadata?.avatar_url,
-            }
-          : null
-      );
+      setUser(u ? toAuthUser(u) : null);
+      setLoading(false);
     });
 
     return () => {
@@ -162,10 +200,14 @@ export function useGoogleAuth() {
     }
     const safeNext =
       nextPath.startsWith("/") && !nextPath.startsWith("//") ? nextPath : "/";
+    if (typeof document !== "undefined") {
+      const secureAttr = window.location.protocol === "https:" ? "; Secure" : "";
+      document.cookie = `netbite_oauth_next=${encodeURIComponent(safeNext)}; Path=/; Max-Age=600; SameSite=Lax${secureAttr}`;
+    }
     const { error } = await supabase.auth.signInWithOAuth({
       provider: "google",
       options: {
-        redirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(safeNext)}`,
+        redirectTo: `${window.location.origin}/auth/callback`,
       },
     });
     if (error) {
@@ -367,19 +409,50 @@ export function useCreateNetBiteOrder() {
         customer_lat: customer.lat,
         customer_lng: customer.lng,
         payment_method: order.payment_method,
+        prep_mode: order.prep_mode,
+        prep_mins: order.prep_mins,
       });
 
+      const serverDelivery = Number(savedOrder.delivery_fee ?? order.delivery_fee);
+      const serverGrandTotal = Number(savedOrder.grand_total ?? order.grand_total);
+      const resolvedPrepMins =
+        typeof savedOrder.prep_mins === "number" && savedOrder.prep_mins > 0
+          ? savedOrder.prep_mins
+          : order.prep_mins && order.prep_mins > 0
+            ? order.prep_mins
+            : 15;
       const persistedOrder: NetBiteOrder = {
         ...order,
         id: savedOrder.id,
+        restaurant_id: savedOrder.restaurant_id || order.restaurant_id,
         customer_name: savedOrder.customer_name,
         customer_phone: savedOrder.customer_phone,
         delivery_address: savedOrder.delivery_address,
+        items:
+          savedOrder.items && savedOrder.items.length > 0
+            ? savedOrder.items.map((it) => ({
+                menu_item_id: it.menu_item_id,
+                name: it.name,
+                offline_price: Number(it.offline_price),
+                other_app_price: Math.round(Number(it.offline_price) * 1.32),
+                quantity: Number(it.quantity),
+                is_veg: Boolean(it.is_veg),
+              }))
+            : order.items,
+        item_total: Number(savedOrder.food_total ?? order.item_total),
+        delivery_fee: serverDelivery,
         platform_fee: 15,
         markup_fee: 0,
         tip_fee: 0,
+        grand_total: serverGrandTotal,
+        savings: Math.max(0, order.other_apps_total - serverGrandTotal),
         status: "ORDER_CONFIRMED",
         live_status: savedOrder.status,
+        payment_method: savedOrder.payment_method ?? order.payment_method ?? "upi_delivery",
+        payment_status: savedOrder.payment_status ?? order.payment_status ?? "pending",
+        prep_mode: "standard",
+        prep_mins: resolvedPrepMins,
+        accepted_at: savedOrder.accepted_at,
       };
       saveOrderToCustomerHistory(persistedOrder);
 
@@ -391,7 +464,7 @@ export function useCreateNetBiteOrder() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           orderId: savedOrder.id,
-          restaurantId: order.restaurant_id,
+          restaurantId: savedOrder.restaurant_id || order.restaurant_id,
           restaurantName: order.restaurant_name,
           restaurantArea: order.zone_label ?? "",
           customerName: savedOrder.customer_name,
@@ -411,7 +484,99 @@ export function useCreateNetBiteOrder() {
     []
   );
 
-  return { submitOrder };
+  const syncWaitItem = useCallback(
+    async (
+      orderId: string,
+      menuItemId: string
+    ): Promise<{ ok: boolean; error?: string; order?: Record<string, unknown> }> => {
+      if (
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+          orderId
+        )
+      ) {
+        return { ok: true };
+      }
+      try {
+        const response = await fetch(
+          `/api/netbite/orders/${encodeURIComponent(orderId)}`,
+          {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ menu_item_id: menuItemId }),
+          }
+        );
+        const payload = (await response.json().catch(() => ({}))) as {
+          error?: string;
+          order?: Record<string, unknown>;
+        };
+        if (!response.ok) {
+          return {
+            ok: false,
+            error:
+              payload.error ??
+              "Could not add item — 2-minute cooling window may have ended.",
+          };
+        }
+        return { ok: true, order: payload.order };
+      } catch (err) {
+        console.warn("[netbite-hooks] failed to sync wait-item addition:", err);
+        return {
+          ok: false,
+          error: "Network error while adding item during cooling window.",
+        };
+      }
+    },
+    []
+  );
+
+  const cancelActiveOrder = useCallback(
+    async (
+      orderId: string,
+      reason?: string
+    ): Promise<{ ok: boolean; error?: string; order?: Record<string, unknown> }> => {
+      const isUuid =
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+          orderId
+        );
+      if (isUuid) {
+        const response = await fetch(
+          `/api/netbite/orders/${encodeURIComponent(orderId)}`,
+          {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "cancel",
+              reason: reason?.trim() || undefined,
+            }),
+          }
+        );
+        const payload = (await response.json().catch(() => ({}))) as {
+          error?: string;
+          order?: Record<string, unknown>;
+        };
+        if (!response.ok) {
+          throw new Error(
+            payload.error ?? "Unable to cancel order within cooling window."
+          );
+        }
+        if (typeof window !== "undefined" && "BroadcastChannel" in window) {
+          const ch = new BroadcastChannel("netbite_orders_realtime");
+          ch.postMessage({ type: "ORDER_CANCELLED", orderId });
+          ch.close();
+        }
+        return { ok: true, order: payload.order };
+      }
+      if (typeof window !== "undefined" && "BroadcastChannel" in window) {
+        const ch = new BroadcastChannel("netbite_orders_realtime");
+        ch.postMessage({ type: "ORDER_CANCELLED", orderId });
+        ch.close();
+      }
+      return { ok: true };
+    },
+    []
+  );
+
+  return { submitOrder, syncWaitItem, cancelActiveOrder };
 }
 
 /**
@@ -431,7 +596,10 @@ export function useCustomerOrderHistory() {
   }, []);
 
   useEffect(() => {
-    void refresh();
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) void refresh();
+    });
 
     const ch =
       typeof window !== "undefined" && "BroadcastChannel" in window
@@ -461,6 +629,7 @@ export function useCustomerOrderHistory() {
       .subscribe();
 
     return () => {
+      cancelled = true;
       ch?.removeEventListener("message", onBroadcast);
       ch?.close();
       window.removeEventListener("storage", onBroadcast);

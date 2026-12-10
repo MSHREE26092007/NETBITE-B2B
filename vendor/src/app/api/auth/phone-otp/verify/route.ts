@@ -38,11 +38,54 @@ export async function POST(req: NextRequest) {
       auth: { persistSession: false },
     });
 
-    const { data: verification, error: verificationError } = await supabase.rpc(
+    let verification: string | null = null;
+    const { data: rpcResult, error: verificationError } = await supabase.rpc(
       "consume_phone_otp",
       { p_phone: normalized, p_otp: cleanOtp }
     );
-    if (verificationError) {
+    if (!verificationError) {
+      verification = typeof rpcResult === "string" ? rpcResult : null;
+    } else if (verificationError.code === "PGRST202") {
+      const { data: row, error: rowErr } = await supabase
+        .from("phone_otps")
+        .select("phone, otp_code, expires_at, used")
+        .eq("phone", normalized)
+        .maybeSingle();
+      if (rowErr) {
+        console.error("[phone-otp/verify] fallback lookup failed:", rowErr);
+        return NextResponse.json(
+          { verified: false, error: "Phone verification is temporarily unavailable." },
+          { status: 503 }
+        );
+      }
+      if (!row) {
+        verification = "missing";
+      } else if (row.used) {
+        verification = "used";
+      } else if (new Date(row.expires_at as string).getTime() <= Date.now()) {
+        verification = "expired";
+      } else if (row.otp_code !== cleanOtp) {
+        verification = "invalid";
+      } else {
+        const { data: consumed, error: consumeErr } = await supabase
+          .from("phone_otps")
+          .update({ used: true })
+          .eq("phone", normalized)
+          .eq("used", false)
+          .eq("otp_code", cleanOtp)
+          .gt("expires_at", new Date().toISOString())
+          .select("phone")
+          .maybeSingle();
+        if (consumeErr) {
+          console.error("[phone-otp/verify] fallback consume failed:", consumeErr);
+          return NextResponse.json(
+            { verified: false, error: "Phone verification is temporarily unavailable." },
+            { status: 503 }
+          );
+        }
+        verification = consumed ? "valid" : "used";
+      }
+    } else {
       console.error("[phone-otp/verify] OTP verification migration missing or failed:", verificationError);
       return NextResponse.json(
         { verified: false, error: "Phone verification is temporarily unavailable." },

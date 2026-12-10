@@ -229,9 +229,30 @@ export default function PartnerOnboardingPage() {
   );
 
   useEffect(() => {
-    setSupabaseConfigured(isSupabaseConfigured());
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      setSupabaseConfigured(isSupabaseConfigured());
+      try {
+        const saved = window.sessionStorage.getItem(DRAFT_STORAGE_KEY);
+        if (saved) {
+          const d = JSON.parse(saved) as Partial<OnboardingDraft>;
+          if (d.name) setName(d.name);
+          if (d.area && CHENNAI_AREAS.includes(d.area)) setArea(d.area);
+          if (d.cuisine) setCuisine(d.cuisine);
+          if (d.phone) setPhone(d.phone);
+          if (d.fssai_number) setFssai(d.fssai_number);
+          if (d.upi_id) setUpiId(d.upi_id);
+          if (Array.isArray(d.menuItems)) setMenuItems(d.menuItems);
+        }
+      } catch {
+        // Ignore draft restore issues
+      }
+    });
     void getPartnerUser().then(({ user }) => {
-      setUserEmail(user?.email ?? user?.phone ?? null);
+      if (!cancelled) {
+        setUserEmail(user?.email ?? user?.phone ?? null);
+      }
     });
     const supabase = createSupabaseBrowserClient();
     const sub = supabase?.auth.onAuthStateChange((_evt, session) => {
@@ -239,22 +260,8 @@ export default function PartnerOnboardingPage() {
       setUserEmail(u?.email ?? u?.phone ?? null);
     }).data.subscription;
 
-    try {
-      const saved = window.sessionStorage.getItem(DRAFT_STORAGE_KEY);
-      if (saved) {
-        const d = JSON.parse(saved) as Partial<OnboardingDraft>;
-        if (d.name) setName(d.name);
-        if (d.area && CHENNAI_AREAS.includes(d.area)) setArea(d.area);
-        if (d.cuisine) setCuisine(d.cuisine);
-        if (d.phone) setPhone(d.phone);
-        if (d.fssai_number) setFssai(d.fssai_number);
-        if (d.upi_id) setUpiId(d.upi_id);
-        if (Array.isArray(d.menuItems)) setMenuItems(d.menuItems);
-      }
-    } catch {
-      // Ignore draft restore issues
-    }
     return () => {
+      cancelled = true;
       sub?.unsubscribe();
     };
   }, []);

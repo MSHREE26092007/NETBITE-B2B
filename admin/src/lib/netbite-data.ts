@@ -128,13 +128,28 @@ export interface NetBiteOrder {
   grand_total: number;
   other_apps_total: number;
   savings: number;
-  status: "ORDER_CONFIRMED" | "KITCHEN_PREPARING" | "COURIER_EN_ROUTE" | "DELIVERED";
-  live_status?: "new" | "accepted" | "preparing" | "ready" | "picked_up" | "delivered";
+  status:
+    | "ORDER_CONFIRMED"
+    | "KITCHEN_PREPARING"
+    | "COURIER_EN_ROUTE"
+    | "DELIVERED"
+    | "CANCELLED";
+  live_status?:
+    | "new"
+    | "accepted"
+    | "preparing"
+    | "ready"
+    | "picked_up"
+    | "delivered"
+    | "cancelled";
   payment_method?: "upi_delivery" | "cod";
+  cancelled_at?: string;
+  cancel_reason?: string;
   created_at: string;
 }
 
 export const NETBITE_FLAT_PLATFORM_FEE = 15;
+export const NETBITE_COOLING_WINDOW_SECS = 120;
 
 /** Computes transparent at-cost direct bike courier fare from road-adjusted distance. */
 export function calcCourierFee(distKm: number): number {

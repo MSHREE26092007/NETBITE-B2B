@@ -11,15 +11,48 @@ import { formatINR } from "@/lib/utils";
 
 export function OrderTrackingClient({ id }: { id: string }) {
   const [order, setOrder] = useState<Order | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
-    const res = await fetch(`/api/orders/${id}`);
-    const data = await res.json();
-    setOrder(data.order ?? null);
+    try {
+      const res = await fetch(`/api/orders/${id}`, { cache: "no-store" });
+      const data = (await res.json().catch(() => ({}))) as {
+        order?: Order | null;
+        error?: string;
+      };
+      if (!res.ok) {
+        if (res.status === 403) {
+          setErrorMsg(
+            "Sign in with the account that placed this order (or open from the ordering browser) to view live tracking."
+          );
+        } else if (res.status === 404) {
+          setErrorMsg("We could not find this order.");
+        } else {
+          setErrorMsg(data.error ?? "Unable to load live order status.");
+        }
+        setOrder(null);
+        return;
+      }
+      if (!data.order) {
+        setErrorMsg("Order details are currently unavailable.");
+        setOrder(null);
+        return;
+      }
+      setOrder(data.order);
+      setErrorMsg(null);
+    } catch {
+      setErrorMsg("Network error while loading order status.");
+    } finally {
+      setLoading(false);
+    }
   }, [id]);
 
   useEffect(() => {
-    refresh();
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) void refresh();
+    });
     const supabase = createBrowserSupabase();
 
     if (supabase) {
@@ -48,16 +81,41 @@ export function OrderTrackingClient({ id }: { id: string }) {
         .subscribe();
 
       return () => {
+        cancelled = true;
         void supabase.removeChannel(channel);
       };
     }
 
     const t = setInterval(refresh, 2000);
-    return () => clearInterval(t);
+    return () => {
+      cancelled = true;
+      clearInterval(t);
+    };
   }, [id, refresh]);
 
-  if (!order) {
+  if (loading && !order && !errorMsg) {
     return <div className="h-48 animate-pulse rounded-2xl bg-slate-200/70" />;
+  }
+
+  if (errorMsg || !order) {
+    return (
+      <div className="space-y-4 rounded-2xl border border-rose-200 bg-white p-6 text-center">
+        <p className="font-[family-name:var(--font-display)] text-lg font-bold text-slate-900">
+          Unable to open order #{id.slice(0, 8)}
+        </p>
+        <p className="text-sm text-slate-600">
+          {errorMsg ?? "Order details are currently unavailable."}
+        </p>
+        <div className="flex flex-wrap justify-center gap-2 pt-2">
+          <Link href="/orders">
+            <Button variant="outline">View my orders</Button>
+          </Link>
+          <Link href="/">
+            <Button>Back to kitchens</Button>
+          </Link>
+        </div>
+      </div>
+    );
   }
 
   const delivery = order.delivery;
@@ -74,10 +132,19 @@ export function OrderTrackingClient({ id }: { id: string }) {
         <p className="text-sm text-slate-500">
           {order.restaurant?.name ?? "Restaurant"} ·{" "}
           {formatINR(Number(order.grand_total))}
+          {typeof order.prep_mins === "number" && order.prep_mins > 0
+            ? ` · Est. prep ~${order.prep_mins} mins`
+            : ""}
         </p>
         <div className="mt-2 flex flex-wrap gap-2">
           <Badge tone={order.payment_status === "paid" ? "emerald" : "amber"}>
-            Payment {order.payment_status}
+            {order.payment_status === "paid"
+              ? "Payment Paid"
+              : order.payment_method === "cod"
+                ? "Cash on Delivery · Payment Pending"
+                : order.payment_method === "upi_delivery"
+                  ? "UPI on Delivery · Payment Pending"
+                  : `Payment ${order.payment_status}`}
           </Badge>
           {order.estimated_savings ? (
             <Badge tone="emerald">
@@ -132,15 +199,27 @@ export function OrderTrackingClient({ id }: { id: string }) {
           ))}
         </ul>
         <p className="mt-3 text-xs text-slate-500">
-          Drop: {order.drop_address.line1}, {order.drop_address.area}
+          Drop:{" "}
+          {[
+            order.drop_address.line1,
+            order.drop_address.area,
+            order.drop_address.city,
+          ]
+            .filter(Boolean)
+            .join(", ")}
         </p>
       </div>
 
-      <Link href="/">
-        <Button variant="outline" className="w-full">
-          Order more food
-        </Button>
-      </Link>
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        <Link href="/orders">
+          <Button variant="outline" className="w-full">
+            All orders & receipts
+          </Button>
+        </Link>
+        <Link href="/">
+          <Button className="w-full">Order more food</Button>
+        </Link>
+      </div>
     </div>
   );
 }

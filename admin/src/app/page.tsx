@@ -42,6 +42,7 @@ const NEXT_STATUS: Record<string, string | null> = {
   ready: "picked_up",
   picked_up: "delivered",
   delivered: null,
+  cancelled: null,
 };
 
 const CUSTOMER_URL =
@@ -78,7 +79,13 @@ export default function AdminHomePage() {
   }, []);
 
   useEffect(() => {
-    void checkAuth();
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) void checkAuth();
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [checkAuth]);
 
   const load = useCallback(async () => {
@@ -99,9 +106,15 @@ export default function AdminHomePage() {
 
   useEffect(() => {
     if (!authStatus?.authorized) return;
-    void load();
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) void load();
+    });
     const timer = setInterval(() => void load(), 5000);
-    return () => clearInterval(timer);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
   }, [authStatus?.authorized, load]);
 
   async function handlePasscodeSubmit(e: React.FormEvent) {
@@ -573,7 +586,13 @@ export default function AdminHomePage() {
                         <span className="text-sm font-semibold text-white">
                           {o.restaurant_name} ({o.restaurant_area})
                         </span>
-                        <span className="rounded-full bg-[#B8FF3B]/15 px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase text-[#B8FF3B]">
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                            o.status === "cancelled"
+                              ? "border border-rose-500/40 bg-rose-500/15 text-rose-300"
+                              : "bg-[#B8FF3B]/15 text-[#B8FF3B]"
+                          }`}
+                        >
                           {o.status}
                         </span>
                       </div>

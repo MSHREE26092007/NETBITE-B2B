@@ -1,0 +1,9 @@
+{
+  "install": "npm install",
+  "terminals": [
+    {
+      "name": "customer",
+      "command": "npm run dev:customer"
+    }
+  ]
+}

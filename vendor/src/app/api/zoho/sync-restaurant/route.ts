@@ -7,7 +7,7 @@
  */
 import { NextRequest, NextResponse } from "next/server";
 import { syncRestaurantToZoho } from "@/lib/zoho-crm";
-import { createServerSupabase } from "@/lib/supabase/server";
+import { getAuthenticatedPartnerContext } from "@/lib/zoho-partner-auth";
 
 export const runtime = "nodejs";
 
@@ -21,31 +21,25 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const supabase = await createServerSupabase();
-    if (!supabase) {
-      return NextResponse.json({ error: "Authentication is not configured" }, { status: 503 });
+    const auth = await getAuthenticatedPartnerContext();
+    if (!auth.ok) {
+      return NextResponse.json({ error: auth.error }, { status: auth.status });
     }
-    const { data: userData, error: userError } = await supabase.auth.getUser();
-    if (userError || !userData.user) {
-      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
-    }
-    const { data: profile, error: profileError } = await supabase
-      .from("users")
-      .select("id")
-      .eq("auth_id", userData.user.id)
-      .maybeSingle();
-    if (profileError) throw profileError;
-    const { data: restaurant, error: restaurantError } = await supabase
+
+    const { data: restaurant, error: restaurantError } = await auth.supabase
       .from("restaurants")
       .select("id, owner_id, name, area, cuisine, phone, fssai_number, upi_id")
       .eq("id", body.restaurantId)
-      .eq("owner_id", profile?.id ?? userData.user.id)
+      .in("owner_id", auth.ownerIds)
       .maybeSingle();
+
     if (restaurantError || !restaurant) {
-      return NextResponse.json({ error: "Restaurant authorization required" }, { status: 403 });
+      return NextResponse.json(
+        { error: "Restaurant authorization required" },
+        { status: 403 }
+      );
     }
 
-    // Fire-and-forget
     syncRestaurantToZoho({
       restaurantId: restaurant.id,
       name: restaurant.name,

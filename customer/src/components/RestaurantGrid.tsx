@@ -143,7 +143,10 @@ export function RestaurantGrid({
             {onDetectLocation && (
               <button
                 type="button"
-                onClick={onDetectLocation}
+                onClick={() => {
+                  window.dispatchEvent(new CustomEvent("netbite_open_location_detector"));
+                  onDetectLocation();
+                }}
                 disabled={detectingLocation}
                 className={`inline-flex w-fit items-center gap-1.5 rounded-full border px-3.5 py-2 text-xs font-bold transition ${
                   selectedZone.isDetected && selectedZone.detectionMethod === "gps"
@@ -342,7 +345,9 @@ export function RestaurantGrid({
                         </span>
                         <span className="inline-flex items-center gap-1">
                           <Clock className="h-3.5 w-3.5 text-[#B8FF3B]" />
-                          {r.prep_mins + Math.round(distKm * 2)} mins
+                          {r.prep_mins === 0
+                            ? `Instant · ${Math.max(4, Math.round(distKm * 2))}m ride`
+                            : `${r.prep_mins + Math.round(distKm * 2)} mins`}
                         </span>
                         <span className="inline-flex items-center gap-1 text-white">
                           <Bike className="h-3.5 w-3.5 text-[#B8FF3B]" />

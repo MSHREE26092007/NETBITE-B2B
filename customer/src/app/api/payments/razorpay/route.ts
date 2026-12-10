@@ -9,6 +9,13 @@ import { getOrder, updateOrderStatus } from "@/lib/db";
 import { hasOrderAccess, isSameOriginMutation } from "@/lib/order-access";
 import { isDemoMode } from "@/lib/demo/data";
 
+export async function GET() {
+  return NextResponse.json(
+    { configured: isRazorpayConfigured() },
+    { headers: { "Cache-Control": "no-store" } }
+  );
+}
+
 export async function POST(req: NextRequest) {
   try {
     if (!isSameOriginMutation(req)) {

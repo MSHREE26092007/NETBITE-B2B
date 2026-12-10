@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { CartDrawer, type CheckoutCustomerDetails } from "@/components/CartDrawer";
 import { GeminiCravingAssistant } from "@/components/GeminiCravingAssistant";
@@ -8,7 +8,7 @@ import { HeroReceiptFlow } from "@/components/HeroReceiptFlow";
 import { HowItWorks2D } from "@/components/HowItWorks2D";
 import { Navbar } from "@/components/Navbar";
 import { OrderTracker2D } from "@/components/OrderTracker2D";
-import { type CartLine, RestaurantGrid } from "@/components/RestaurantGrid";
+import { RestaurantGrid } from "@/components/RestaurantGrid";
 import { SavingsSlider } from "@/components/SavingsSlider";
 import { SnackBuilderSection } from "@/components/SnackBuilderSection";
 import { WhyOrderDirect } from "@/components/WhyOrderDirect";
@@ -21,72 +21,113 @@ import {
   type NetBiteOrder,
   type NetBiteRestaurant,
 } from "@/lib/netbite-data";
-import {
-  appendConfiguredItemsToCart,
-  appendWaitItemToOrder,
-} from "@/lib/snack-builder-data";
+import { appendWaitItemToOrder, cancelNetBiteOrder } from "@/lib/snack-builder-data";
 import { saveOrderToCustomerHistory } from "@/lib/supabase";
 import {
   useCreateNetBiteOrder,
   useNetBiteRestaurants,
 } from "@/lib/supabase/netbite-hooks";
 import { useNetBiteLocation } from "@/lib/use-netbite-location";
+import { selectStorefrontCartLines, useCart } from "@/store/cart";
+import { buildPlateSummarySnapshot, usePlateStore } from "@/store/plate";
 
 export default function HomePage() {
   const { restaurants, loading: loadingRestaurants } = useNetBiteRestaurants();
-  const { submitOrder } = useCreateNetBiteOrder();
+  const { submitOrder, syncWaitItem, cancelActiveOrder } = useCreateNetBiteOrder();
   const {
     selectedZone,
     detecting: detectingLocation,
     feedback: locationFeedback,
+    lastProbe: lastLocationProbe,
     detectCurrentLocation,
+    pickMapCoordinates,
     selectPresetZone,
     selectSearchedPlace,
     searchLocations,
   } = useNetBiteLocation();
 
+  const restaurantId = useCart((s) => s.restaurantId);
+  const restaurantName = useCart((s) => s.restaurantName);
+  const restaurantLat = useCart((s) => s.restaurantLat);
+  const restaurantLng = useCart((s) => s.restaurantLng);
+  const prepMins = useCart((s) => s.prepMins);
+  const restaurantMeta = useCart((s) => s.restaurantMeta);
+  const cartItems = useCart((s) => s.items);
+  const addStorefrontItem = useCart((s) => s.addStorefrontItem);
+  const addConfiguredCartItems = useCart((s) => s.addConfiguredItems);
+  const setCartQty = useCart((s) => s.setQty);
+  const clearCart = useCart((s) => s.clear);
+
+  const cartLines = useMemo(
+    () =>
+      selectStorefrontCartLines({
+        restaurantId,
+        restaurantName,
+        restaurantLat,
+        restaurantLng,
+        prepMins,
+        restaurantMeta,
+        items: cartItems,
+      }),
+    [
+      restaurantId,
+      restaurantName,
+      restaurantLat,
+      restaurantLng,
+      prepMins,
+      restaurantMeta,
+      cartItems,
+    ]
+  );
+
+  const activeMeal = usePlateStore((s) => s.activeMeal);
+  const dietMode = usePlateStore((s) => s.dietMode);
+  const plateDraft = usePlateStore((s) => s.drafts[activeMeal]);
+
   const [craving, setCraving] = useState("");
-  const [cartLines, setCartLines] = useState<CartLine[]>([]);
   const [cartOpen, setCartOpen] = useState(false);
   const [geminiOpen, setGeminiOpen] = useState(false);
   const [activeOrder, setActiveOrder] = useState<NetBiteOrder | null>(null);
   const { registerStorefrontBridge } = useVoiceAgent();
 
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    let cancelled = false;
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("open_cart") === "1") {
+      url.searchParams.delete("open_cart");
+      window.history.replaceState({}, "", url.pathname + url.search + url.hash);
+      queueMicrotask(() => {
+        if (!cancelled) setCartOpen(true);
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const cartCount = cartLines.reduce((sum, l) => sum + l.quantity, 0);
 
   const handleAddItem = useCallback(
     (restaurant: NetBiteRestaurant, item: NetBiteMenuItem) => {
-      setCartLines((prev) => {
-        if (prev.length > 0 && prev[0].restaurant.id !== restaurant.id) {
-          return [{ restaurant, item, quantity: 1 }];
-        }
-        const idx = prev.findIndex((l) => l.item.id === item.id);
-        if (idx >= 0) {
-          return prev.map((l, i) =>
-            i === idx ? { ...l, quantity: l.quantity + 1 } : l
-          );
-        }
-        return [...prev, { restaurant, item, quantity: 1 }];
-      });
+      addStorefrontItem(restaurant, item, 1);
     },
-    []
+    [addStorefrontItem]
   );
 
   const handleAddConfiguredSnack = useCallback(
     (restaurant: NetBiteRestaurant, items: NetBiteMenuItem[]) => {
-      setCartLines((prev) =>
-        appendConfiguredItemsToCart(prev, restaurant, items)
-      );
+      addConfiguredCartItems(restaurant, items);
     },
-    []
+    [addConfiguredCartItems]
   );
 
-  const handleSetQty = useCallback((itemId: string, qty: number) => {
-    setCartLines((prev) => {
-      if (qty <= 0) return prev.filter((l) => l.item.id !== itemId);
-      return prev.map((l) => (l.item.id === itemId ? { ...l, quantity: qty } : l));
-    });
-  }, []);
+  const handleSetQty = useCallback(
+    (itemId: string, qty: number) => {
+      setCartQty(itemId, qty);
+    },
+    [setCartQty]
+  );
 
   const handlePlaceOrder = useCallback(
     async (customer: CheckoutCustomerDetails) => {
@@ -141,6 +182,9 @@ export default function HomePage() {
         customer_phone: customer.phone,
         delivery_address: customer.deliveryAddress,
         payment_method: customer.paymentMethod,
+        payment_status: "pending",
+        prep_mode: customer.prepMode,
+        prep_mins: customer.prepMins,
         items: cartLines.map((l) => ({
           menu_item_id: l.item.id,
           name: l.item.name,
@@ -168,28 +212,69 @@ export default function HomePage() {
         lng: selectedZone.lng,
       });
       setCartOpen(false);
-      setCartLines([]);
+      clearCart();
       setActiveOrder(persisted);
     },
-    [cartLines, selectedZone, submitOrder]
+    [cartLines, clearCart, selectedZone, submitOrder]
   );
 
   const handleAddWaitItemToOrder = useCallback(
-    (item: {
+    async (item: {
       menu_item_id: string;
       name: string;
       offline_price: number;
       other_app_price: number;
       is_veg: boolean;
-    }) => {
-      setActiveOrder((prev) => {
-        if (!prev) return prev;
-        const updated = appendWaitItemToOrder(prev, item);
-        saveOrderToCustomerHistory(updated);
-        return updated;
-      });
+    }): Promise<{ ok: boolean; error?: string }> => {
+      if (!activeOrder) return { ok: false, error: "No active order." };
+      const previous = activeOrder;
+      const updated = appendWaitItemToOrder(activeOrder, item);
+      saveOrderToCustomerHistory(updated);
+      setActiveOrder(updated);
+      const res = await syncWaitItem(activeOrder.id, item.menu_item_id);
+      if (!res.ok) {
+        saveOrderToCustomerHistory(previous);
+        setActiveOrder(previous);
+      }
+      return res;
     },
-    []
+    [activeOrder, syncWaitItem]
+  );
+
+  const handleCancelActiveOrder = useCallback(
+    async (reason?: string): Promise<{ ok: boolean; error?: string }> => {
+      if (!activeOrder) return { ok: false, error: "No active order." };
+      try {
+        await cancelActiveOrder(activeOrder.id, reason);
+        const cancelledOrder = cancelNetBiteOrder(activeOrder, reason);
+        saveOrderToCustomerHistory(cancelledOrder);
+        setActiveOrder(cancelledOrder);
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : "Unable to cancel order within cooling window.",
+        };
+      }
+    },
+    [activeOrder, cancelActiveOrder]
+  );
+
+  const handleSwitchActiveOrderPrepMode = useCallback(
+    (nextMode: "instant" | "standard") => {
+      if (!activeOrder) return;
+      const updated: NetBiteOrder = {
+        ...activeOrder,
+        prep_mode: nextMode,
+        prep_mins: nextMode === "instant" ? 0 : 5,
+      };
+      saveOrderToCustomerHistory(updated);
+      setActiveOrder(updated);
+    },
+    [activeOrder]
   );
 
   function scrollToExplore() {
@@ -200,28 +285,57 @@ export default function HomePage() {
   useEffect(() => {
     const cartSummary =
       cartLines.length > 0
-        ? `${cartCount} item(s) from ${cartLines[0].restaurant.name}`
+        ? `${cartCount} item(s) from ${cartLines[0].restaurant.name}: ${cartLines
+            .map((l) => `${l.quantity}x ${l.item.name} (Rs ${l.item.offline_price})`)
+            .join(", ")}`
         : "";
+    const plateSnap = buildPlateSummarySnapshot({
+      mealId: activeMeal,
+      dietMode,
+      draft: plateDraft,
+    });
+    const plateSummary = `${plateSnap.mealLabel} plate: ${plateSnap.baseDishLabel} (${plateSnap.sizeLabel}), added dishes on leaf: ${
+      plateSnap.addons.map((a) => a.name).join(", ") || "none"
+    }, total Rs ${plateSnap.totalWithAddons} (${
+      plateSnap.isCooked ? "cooked" : "draft"
+    })`;
+
     registerStorefrontBridge({
       restaurants,
       selectedZone,
       cartSummary,
+      plateSummary,
+      activeOrder,
       onAddItem: handleAddItem,
       onApplySearch: (q) => {
         setCraving(q);
         scrollToExplore();
       },
       onOpenCart: () => setCartOpen(true),
+      onUpdateActiveOrder: (next) => {
+        saveOrderToCustomerHistory(next);
+        setActiveOrder(next);
+      },
     });
     return () => registerStorefrontBridge(null);
   }, [
+    activeMeal,
+    activeOrder,
     cartCount,
     cartLines,
+    dietMode,
     handleAddItem,
+    plateDraft,
     registerStorefrontBridge,
     restaurants,
     selectedZone,
   ]);
+
+  const activeOrderKitchenMenu = useMemo(() => {
+    if (!activeOrder) return [];
+    const found = restaurants.find((r) => r.id === activeOrder.restaurant_id);
+    return found?.items ?? [];
+  }, [activeOrder, restaurants]);
 
   return (
     <div className="min-h-screen bg-[#0D0D0D] text-white">
@@ -229,7 +343,9 @@ export default function HomePage() {
         selectedZone={selectedZone}
         detectingLocation={detectingLocation}
         locationFeedback={locationFeedback}
+        lastLocationProbe={lastLocationProbe}
         onDetectCurrentLocation={detectCurrentLocation}
+        onPickMapCoords={pickMapCoordinates}
         onSelectPresetZone={selectPresetZone}
         onSelectSearchedPlace={selectSearchedPlace}
         onSearchLocations={searchLocations}
@@ -245,6 +361,8 @@ export default function HomePage() {
           onOpenGemini={() => setGeminiOpen(true)}
           zoneLabel={selectedZone.label}
           isDetectedLocation={Boolean(selectedZone.isDetected)}
+          detectionMethod={selectedZone.detectionMethod}
+          accuracyMeters={selectedZone.accuracyMeters}
           detectingLocation={detectingLocation}
           locationFeedback={locationFeedback}
           onDetectLocation={() => {
@@ -302,14 +420,17 @@ export default function HomePage() {
         selectedZone={selectedZone}
         onSetQty={handleSetQty}
         onAddSide={handleAddItem}
-        onClear={() => setCartLines([])}
+        onClear={clearCart}
         onPlaceOrder={handlePlaceOrder}
       />
 
       <OrderTracker2D
         order={activeOrder}
+        extraMenuItems={activeOrderKitchenMenu}
         onClose={() => setActiveOrder(null)}
         onAddOrderItem={handleAddWaitItemToOrder}
+        onCancelOrder={handleCancelActiveOrder}
+        onSwitchPrepMode={handleSwitchActiveOrderPrepMode}
       />
 
       <GeminiCravingAssistant

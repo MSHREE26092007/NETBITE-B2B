@@ -3,6 +3,7 @@
 import { createBrowserClient } from "@supabase/ssr";
 import type { SupabaseClient, User } from "@supabase/supabase-js";
 import { normalizeIndianPhone } from "@/lib/phone";
+import { unpackOrderRowMetadata } from "@/lib/order-meta";
 import {
   NETBITE_FLAT_PLATFORM_FEE,
   type NetBiteOrder,
@@ -27,7 +28,8 @@ export type PartnerOrderStatus =
   | "preparing"
   | "ready"
   | "picked_up"
-  | "delivered";
+  | "delivered"
+  | "cancelled";
 
 export interface DbRestaurant {
   id: string;
@@ -65,15 +67,46 @@ export interface DbOrderItem {
 export interface DbOrder {
   id: string;
   restaurant_id: string;
+  customer_id?: string | null;
   customer_name: string;
   customer_phone: string;
   delivery_address: string;
   items: DbOrderItem[];
   food_total: number;
+  delivery_fee?: number;
   platform_fee: 15;
   grand_total: number;
   status: PartnerOrderStatus;
+  payment_method?: "upi_delivery" | "cod" | "razorpay" | null;
+  payment_status?: "pending" | "paid" | "failed" | "refunded";
+  prep_mins?: number | null;
+  accepted_at?: string;
+  cancelled_at?: string | null;
+  cancel_reason?: string | null;
   created_at: string;
+}
+
+function hydrateDbOrder(raw: unknown): DbOrder {
+  const row = (raw ?? {}) as Record<string, unknown>;
+  const { items, meta } = unpackOrderRowMetadata<DbOrderItem>(row);
+  const rawStatus =
+    typeof row.status === "string" ? row.status : "new";
+  const isCancelled =
+    rawStatus === "cancelled" ||
+    meta.order_status?.toUpperCase() === "CANCELLED";
+  return {
+    ...(row as unknown as DbOrder),
+    status: (isCancelled ? "cancelled" : rawStatus) as PartnerOrderStatus,
+    items,
+    platform_fee: 15,
+    payment_method: meta.payment_method ?? null,
+    payment_status: meta.payment_status,
+    prep_mins: typeof meta.prep_mins === "number" ? meta.prep_mins : null,
+    delivery_fee: meta.delivery_fee,
+    accepted_at: meta.accepted_at,
+    cancelled_at: meta.cancelled_at ?? null,
+    cancel_reason: meta.cancel_reason ?? null,
+  };
 }
 
 export interface CreatePartnerRestaurantInput {
@@ -102,7 +135,9 @@ export interface InsertOrderInput {
   delivery_fee?: number;
   customer_lat: number;
   customer_lng: number;
-  payment_method?: "upi_delivery" | "cod";
+  payment_method?: "upi_delivery" | "cod" | "razorpay";
+  prep_mode?: "instant" | "standard";
+  prep_mins?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -317,10 +352,14 @@ export async function signInPartnerWithGoogle(redirectPath: string): Promise<{
     redirectPath.startsWith("/") && !redirectPath.startsWith("//")
       ? redirectPath
       : "/";
+  if (typeof document !== "undefined") {
+    const secureAttr = window.location.protocol === "https:" ? "; Secure" : "";
+    document.cookie = `netbite_oauth_next=${encodeURIComponent(safeNext)}; Path=/; Max-Age=600; SameSite=Lax${secureAttr}`;
+  }
   const { error } = await supabase.auth.signInWithOAuth({
     provider: "google",
     options: {
-      redirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(safeNext)}`,
+      redirectTo: `${window.location.origin}/auth/callback`,
     },
   });
   if (error) return { configured: true, error: error.message };
@@ -946,18 +985,19 @@ export async function insertOrder(input: InsertOrderInput): Promise<{
   order: DbOrder;
   mode: "supabase" | "sandbox";
 }> {
-  // Always recompute food_total from exact offline_price * quantity to guarantee ₹0 markup
-  const verifiedFoodTotal = input.items.reduce(
-    (sum, item) => sum + Number(item.offline_price) * Number(item.quantity),
-    0
-  );
-  const enforcedPlatformFee = NETBITE_FLAT_PLATFORM_FEE; // Fixed ₹15
-  const deliveryFee = Math.max(0, Number(input.delivery_fee ?? 0));
-  const verifiedGrandTotal = verifiedFoodTotal + enforcedPlatformFee + deliveryFee;
-
   const supabase = createSupabaseBrowserClient();
-  // Only insert into Postgres when the target restaurant is a persisted Supabase UUID row
-  if (supabase && UUID_REGEX.test(input.restaurant_id)) {
+  // Persist both UUID restaurants and custom BondaBites Kitchen orders via server-side Supabase route
+  if (
+    supabase &&
+    (UUID_REGEX.test(input.restaurant_id) ||
+      input.restaurant_id === "nb-bondabites-kitchen")
+  ) {
+    const { data: sessionData } = await supabase.auth.getSession();
+    if (!sessionData.session?.user) {
+      throw new Error(
+        "Please sign in or create an account before placing an order."
+      );
+    }
     const response = await fetch("/api/netbite/orders", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -970,6 +1010,8 @@ export async function insertOrder(input: InsertOrderInput): Promise<{
         customer_lat: input.customer_lat,
         customer_lng: input.customer_lng,
         payment_method: input.payment_method,
+        prep_mode: input.prep_mode,
+        prep_mins: input.prep_mins,
       }),
     });
     const payload = await response.json();
@@ -978,35 +1020,12 @@ export async function insertOrder(input: InsertOrderInput): Promise<{
     }
 
     return {
-      order: { ...(payload.order as DbOrder), platform_fee: 15 },
+      order: hydrateDbOrder(payload.order),
       mode: "supabase",
     };
   }
 
-  if (process.env.NODE_ENV === "production") {
-    throw new Error("Supabase is required to place production orders.");
-  }
-
-  // Sandbox mode
-  const created: DbOrder = {
-    id: generateUuid(),
-    restaurant_id: input.restaurant_id,
-    customer_name: input.customer_name.trim(),
-    customer_phone: input.customer_phone.trim(),
-    delivery_address: input.delivery_address.trim(),
-    items: input.items,
-    food_total: verifiedFoodTotal,
-    platform_fee: 15,
-    grand_total: verifiedGrandTotal,
-    status: "new",
-    created_at: new Date().toISOString(),
-  };
-
-  const existing = readJsonStorage<DbOrder[]>(LS_ORDERS_KEY, []);
-  writeJsonStorage(LS_ORDERS_KEY, [created, ...existing]);
-  broadcastSandboxEvent({ type: "ORDER_INSERT", order: created });
-
-  return { order: created, mode: "sandbox" };
+  throw new Error("Please sign in with your NetBite account to place orders.");
 }
 
 // ---------------------------------------------------------------------------
@@ -1035,8 +1054,7 @@ export function subscribeToRestaurantOrders(
           filter: `restaurant_id=eq.${restaurantId}`,
         },
         (payload) => {
-          const order = { ...(payload.new as DbOrder), platform_fee: 15 as const };
-          callbacks.onNewOrder(order);
+          callbacks.onNewOrder(hydrateDbOrder(payload.new));
         }
       )
       .on(
@@ -1048,8 +1066,7 @@ export function subscribeToRestaurantOrders(
           filter: `restaurant_id=eq.${restaurantId}`,
         },
         (payload) => {
-          const order = { ...(payload.new as DbOrder), platform_fee: 15 as const };
-          callbacks.onOrderUpdated(order);
+          callbacks.onOrderUpdated(hydrateDbOrder(payload.new));
         }
       )
       .subscribe((status) => {
@@ -1149,8 +1166,8 @@ export function subscribeToOrderById(
       .maybeSingle()
       .then(({ data }) => {
         if (data) {
-          const row = data as DbOrder;
-          callbacks.onStatusUpdate(row.status, { ...row, platform_fee: 15 });
+          const row = hydrateDbOrder(data);
+          callbacks.onStatusUpdate(row.status, row);
         }
       });
 
@@ -1165,7 +1182,7 @@ export function subscribeToOrderById(
           filter: `id=eq.${orderId}`,
         },
         (payload) => {
-          const updated = { ...(payload.new as DbOrder), platform_fee: 15 as const };
+          const updated = hydrateDbOrder(payload.new);
           callbacks.onStatusUpdate(updated.status, updated);
         }
       )
@@ -1183,18 +1200,27 @@ export function subscribeToOrderById(
       })
         .then(async (response) => (response.ok ? response.json() : null))
         .then((payload) => {
-          const status = payload?.order?.status as PartnerOrderStatus | undefined;
+          const ord = payload?.order;
+          if (!ord) return;
+          const hydrated = hydrateDbOrder(ord);
           if (
-            status &&
-            ["new", "accepted", "preparing", "ready", "picked_up", "delivered", "cancelled"].includes(status)
+            [
+              "new",
+              "accepted",
+              "preparing",
+              "ready",
+              "picked_up",
+              "delivered",
+              "cancelled",
+            ].includes(hydrated.status)
           ) {
-            callbacks.onStatusUpdate(status);
+            callbacks.onStatusUpdate(hydrated.status, hydrated);
           }
         })
         .catch(() => {
           callbacks.onConnectionChange?.("ERROR");
         });
-    }, 5000);
+    }, 3000);
 
     return () => {
       window.clearInterval(statusPoll);
@@ -1264,6 +1290,8 @@ function mapPartnerStatusToCustomerStage(
       return "COURIER_EN_ROUTE";
     case "delivered":
       return "DELIVERED";
+    case "cancelled":
+      return "CANCELLED";
     default:
       return "ORDER_CONFIRMED";
   }
@@ -1290,7 +1318,8 @@ function dbOrderToNetBiteOrder(
     } | null;
   }
 ): NetBiteOrder {
-  const items = (row.items ?? []).map((it) => ({
+  const hydrated = hydrateDbOrder(row);
+  const items = hydrated.items.map((it) => ({
     menu_item_id: it.menu_item_id,
     name: it.name,
     offline_price: Number(it.offline_price),
@@ -1298,25 +1327,32 @@ function dbOrderToNetBiteOrder(
     quantity: Number(it.quantity),
     is_veg: Boolean(it.is_veg),
   }));
-  const itemTotal = Number(row.food_total);
-  const grandTotal = Number(row.grand_total);
-  const deliveryFee = Math.max(0, grandTotal - itemTotal - NETBITE_FLAT_PLATFORM_FEE);
+  const itemTotal = Number(hydrated.food_total);
+  const grandTotal = Number(hydrated.grand_total);
+  const deliveryFee =
+    typeof hydrated.delivery_fee === "number"
+      ? hydrated.delivery_fee
+      : Math.max(0, grandTotal - itemTotal - NETBITE_FLAT_PLATFORM_FEE);
   const otherItemTotal = items.reduce(
     (s, i) => s + i.other_app_price * i.quantity,
     0
   );
   const qtyCount = items.reduce((s, i) => s + i.quantity, 0);
   const otherAppsTotal = otherItemTotal + qtyCount * 12 + 45 + deliveryFee;
+  const resolvedPrepMins =
+    typeof hydrated.prep_mins === "number" && hydrated.prep_mins > 0
+      ? hydrated.prep_mins
+      : 15;
 
   return {
-    id: row.id,
-    user_id: null,
-    restaurant_id: row.restaurant_id,
+    id: hydrated.id,
+    user_id: hydrated.customer_id ?? null,
+    restaurant_id: hydrated.restaurant_id,
     restaurant_name: row.restaurant?.name ?? "NetBite Partner Kitchen",
     zone_label: row.restaurant?.area ?? "Chennai",
-    customer_name: row.customer_name,
-    customer_phone: row.customer_phone,
-    delivery_address: row.delivery_address,
+    customer_name: hydrated.customer_name,
+    customer_phone: hydrated.customer_phone,
+    delivery_address: hydrated.delivery_address,
     items,
     item_total: itemTotal,
     platform_fee: 15,
@@ -1326,10 +1362,19 @@ function dbOrderToNetBiteOrder(
     grand_total: grandTotal,
     other_apps_total: otherAppsTotal,
     savings: Math.max(0, otherAppsTotal - grandTotal),
-    status: mapPartnerStatusToCustomerStage(row.status),
-    live_status: row.status,
-    payment_method: "upi_delivery",
-    created_at: row.created_at,
+    status: mapPartnerStatusToCustomerStage(hydrated.status),
+    live_status: hydrated.status,
+    payment_method:
+      hydrated.payment_method === "cod" || hydrated.payment_method === "razorpay"
+        ? hydrated.payment_method
+        : "upi_delivery",
+    payment_status: hydrated.payment_status ?? "pending",
+    prep_mode: "standard",
+    prep_mins: resolvedPrepMins,
+    accepted_at: hydrated.accepted_at,
+    ...(hydrated.cancelled_at ? { cancelled_at: hydrated.cancelled_at } : {}),
+    ...(hydrated.cancel_reason ? { cancel_reason: hydrated.cancel_reason } : {}),
+    created_at: hydrated.created_at,
   };
 }
 
@@ -1378,40 +1423,78 @@ export async function fetchCustomerOrderHistory(): Promise<{
 
         if (Array.isArray(dbRows)) {
           for (const raw of dbRows) {
+            const hydrated = hydrateDbOrder(raw);
             const row = raw as DbOrder & {
               restaurant?: { name?: string; area?: string } | null;
             };
-            const existing = mergedMap.get(row.id);
+            const existing = mergedMap.get(hydrated.id);
             if (existing) {
-              mergedMap.set(row.id, {
+              mergedMap.set(hydrated.id, {
                 ...existing,
-                live_status: row.status,
-                status: mapPartnerStatusToCustomerStage(row.status),
+                items: hydrated.items.map((it) => ({
+                  menu_item_id: it.menu_item_id,
+                  name: it.name,
+                  offline_price: Number(it.offline_price),
+                  other_app_price: Math.round(Number(it.offline_price) * 1.32),
+                  quantity: Number(it.quantity),
+                  is_veg: Boolean(it.is_veg),
+                })),
+                live_status: hydrated.status,
+                status: mapPartnerStatusToCustomerStage(hydrated.status),
+                ...(hydrated.payment_status ? { payment_status: hydrated.payment_status } : {}),
+                ...(hydrated.payment_method ? { payment_method: hydrated.payment_method } : {}),
+                ...(typeof hydrated.prep_mins === "number" && hydrated.prep_mins > 0
+                  ? { prep_mins: hydrated.prep_mins, prep_mode: "standard" as const }
+                  : {}),
+                ...(hydrated.accepted_at ? { accepted_at: hydrated.accepted_at } : {}),
+                ...(hydrated.cancelled_at ? { cancelled_at: hydrated.cancelled_at } : {}),
+                ...(hydrated.cancel_reason ? { cancel_reason: hydrated.cancel_reason } : {}),
               });
             } else {
-              mergedMap.set(row.id, dbOrderToNetBiteOrder(row));
+              mergedMap.set(hydrated.id, dbOrderToNetBiteOrder(row));
             }
           }
         }
       }
 
-      // Refresh status of any local UUID orders placed while browsing as guest
+      // Refresh status and embedded payment/prep metadata of cached UUID orders
       const localUuidIds = Array.from(mergedMap.keys()).filter((id) =>
         UUID_REGEX.test(id)
       );
       if (localUuidIds.length > 0) {
         const { data: statusRows } = await supabase
           .from("orders")
-          .select("id, status")
+          .select("id, status, items, food_total, platform_fee, grand_total, created_at")
           .in("id", localUuidIds.slice(0, 30));
         if (Array.isArray(statusRows)) {
-          for (const s of statusRows as Array<{ id: string; status: PartnerOrderStatus }>) {
-            const existing = mergedMap.get(s.id);
+          for (const rawStatus of statusRows) {
+            const hydrated = hydrateDbOrder(rawStatus);
+            const existing = mergedMap.get(hydrated.id);
             if (existing) {
-              mergedMap.set(s.id, {
+              mergedMap.set(hydrated.id, {
                 ...existing,
-                live_status: s.status,
-                status: mapPartnerStatusToCustomerStage(s.status),
+                items: hydrated.items.length > 0
+                  ? hydrated.items.map((it) => ({
+                      menu_item_id: it.menu_item_id,
+                      name: it.name,
+                      offline_price: Number(it.offline_price),
+                      other_app_price: Math.round(Number(it.offline_price) * 1.32),
+                      quantity: Number(it.quantity),
+                      is_veg: Boolean(it.is_veg),
+                    }))
+                  : existing.items,
+                item_total: Number(hydrated.food_total ?? existing.item_total),
+                grand_total: Number(hydrated.grand_total ?? existing.grand_total),
+                live_status: hydrated.status,
+                status: mapPartnerStatusToCustomerStage(hydrated.status),
+                ...(hydrated.payment_status ? { payment_status: hydrated.payment_status } : {}),
+                ...(hydrated.payment_method ? { payment_method: hydrated.payment_method } : {}),
+                ...(typeof hydrated.prep_mins === "number" && hydrated.prep_mins > 0
+                  ? { prep_mins: hydrated.prep_mins, prep_mode: "standard" as const }
+                  : {}),
+                ...(hydrated.accepted_at ? { accepted_at: hydrated.accepted_at } : {}),
+                ...(hydrated.cancelled_at ? { cancelled_at: hydrated.cancelled_at } : {}),
+                ...(hydrated.cancel_reason ? { cancel_reason: hydrated.cancel_reason } : {}),
               });
             }
           }

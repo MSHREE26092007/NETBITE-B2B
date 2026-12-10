@@ -20,6 +20,7 @@ import {
   CHENNAI_ZONES,
   type ChennaiZone,
   type NetBiteMenuItem,
+  type NetBiteOrder,
   type NetBiteRestaurant,
 } from "@/lib/netbite-data";
 import { MicStreamer, PcmAudioPlayer } from "@/lib/voice-audio";
@@ -33,6 +34,8 @@ import {
 } from "@/lib/voice-tools";
 import { fetchCustomerOrderHistory } from "@/lib/supabase";
 import { useCart } from "@/store/cart";
+import { useLocationStore } from "@/store/location";
+import { getActivePlateSummary } from "@/store/plate";
 
 export type VoiceCallState =
   | "idle"
@@ -68,9 +71,12 @@ export interface StorefrontVoiceBridge {
   selectedZone: ChennaiZone;
   customerName?: string;
   cartSummary?: string;
+  plateSummary?: string;
+  activeOrder?: NetBiteOrder | null;
   onAddItem?: (restaurant: NetBiteRestaurant, item: NetBiteMenuItem) => void;
   onApplySearch?: (query: string) => void;
   onOpenCart?: () => void;
+  onUpdateActiveOrder?: (next: NetBiteOrder) => void;
 }
 
 interface VoiceAgentContextValue {
@@ -118,7 +124,10 @@ function nowTimeLabel(): string {
 }
 
 const TOOL_STATUS_LABELS: Record<string, string> = {
+  get_plate_and_cart: "Checking plate & bag contents",
+  customize_plate: "Updating your banana leaf plate",
   lookup_order: "Checking NetBite orders",
+  update_active_order: "Updating order timing / cooling items",
   search_restaurants_and_menu: "Searching Chennai kitchens",
   calculate_savings_comparison: "Calculating savings breakdown",
   add_item_to_cart: "Adding dish to cart",
@@ -347,21 +356,34 @@ export function VoiceAgentProvider({ children }: { children: ReactNode }) {
         const { orders: localOrders } = await fetchCustomerOrderHistory();
 
         const zustandCart = useCart.getState();
+        const storedLocation = useLocationStore.getState().location;
+        const activePlate = getActivePlateSummary();
+        const plateSummary =
+          bridge?.plateSummary ??
+          `${activePlate.mealLabel} plate: ${activePlate.baseDishLabel} (${activePlate.sizeLabel}), added dishes on leaf: ${
+            activePlate.addons.map((a) => a.name).join(", ") || "none"
+          }, total Rs ${activePlate.totalWithAddons}`;
         const cartSummary =
           bridge?.cartSummary ??
           (zustandCart.items.length > 0
-            ? `${zustandCart.items.length} item(s) from ${zustandCart.restaurantName ?? "kitchen"}`
+            ? `${zustandCart.items.reduce((s, i) => s + i.quantity, 0)} item(s) from ${zustandCart.restaurantName ?? "kitchen"}: ${zustandCart.items
+                .map((it) => `${it.quantity}x ${it.name} (Rs ${it.offline_price})`)
+                .join(", ")}`
             : "");
 
         const tokenRes = await fetch("/api/gemini/live-token", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            zoneLabel: bridge?.selectedZone.label ?? CHENNAI_ZONES[2].label,
+            zoneLabel:
+              bridge?.selectedZone.label ??
+              storedLocation.label ??
+              CHENNAI_ZONES[2].label,
             customerName: bridge?.customerName,
             voiceName,
             activeOrderCount: localOrders.length,
             cartSummary,
+            plateSummary,
           }),
         });
 
@@ -496,7 +518,8 @@ export function VoiceAgentProvider({ children }: { children: ReactNode }) {
                     if (
                       catalog.length === 0 &&
                       (fnName === "search_restaurants_and_menu" ||
-                        fnName === "add_item_to_cart")
+                        fnName === "add_item_to_cart" ||
+                        fnName === "update_active_order")
                     ) {
                       try {
                         const res = await fetch("/api/voice/catalog", {
@@ -516,17 +539,29 @@ export function VoiceAgentProvider({ children }: { children: ReactNode }) {
                       }
                     }
 
+                    const storedLoc = useLocationStore.getState().location;
+                    const fallbackZone: ChennaiZone = {
+                      id: storedLoc.isCurrentLocation ? "current" : "custom",
+                      label: storedLoc.label || CHENNAI_ZONES[2].label,
+                      landmark: storedLoc.city || "Chennai",
+                      lat: storedLoc.lat || CHENNAI_ZONES[2].lat,
+                      lng: storedLoc.lng || CHENNAI_ZONES[2].lng,
+                      isDetected: Boolean(storedLoc.isCurrentLocation),
+                      detectionMethod: storedLoc.detectionMethod,
+                    };
+
                     const result = await executeVoiceTool(
                       fnName,
                       (fc.args ?? {}) as Record<string, unknown>,
                       {
                         restaurants: catalog,
-                        selectedZone:
-                          activeBridge?.selectedZone ?? CHENNAI_ZONES[2],
+                        selectedZone: activeBridge?.selectedZone ?? fallbackZone,
+                        activeOrder: activeBridge?.activeOrder,
                         recentTranscript: getRecentTranscriptText(),
                         onAddItem: activeBridge?.onAddItem,
                         onApplySearch: activeBridge?.onApplySearch,
                         onOpenCart: activeBridge?.onOpenCart,
+                        onUpdateActiveOrder: activeBridge?.onUpdateActiveOrder,
                         onEmitCard: (card) => {
                           pushCard(card);
                         },
@@ -704,23 +739,7 @@ export function VoiceAgentProvider({ children }: { children: ReactNode }) {
         return true;
       }
 
-      const store = useCart.getState();
-      store.setRestaurant({
-        id: rest.id,
-        name: rest.name,
-        lat: rest.lat,
-        lng: rest.lng,
-        prepMins: rest.prep_mins,
-      });
-      store.addItem(
-        {
-          menu_item_id: item.id,
-          name: item.name,
-          offline_price: item.offline_price,
-          is_veg: item.is_veg,
-        },
-        1
-      );
+      useCart.getState().addStorefrontItem(rest, item, 1);
       return true;
     },
     []

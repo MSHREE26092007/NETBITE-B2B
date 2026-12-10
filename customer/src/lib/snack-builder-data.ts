@@ -320,11 +320,11 @@ export const MEAL_COURSES: Record<MealCategoryId, MealCourseConfig> = {
       cookingButtonLabel: "Frying Stuffed Keema Bonda...",
     },
     emptyHint:
-      "Plate starts empty — tap ingredients below to pour them onto your banana leaf",
+      "Choose dishes below to add onto your banana leaf, then tap to fry",
     cookedHint: "Crispy golden bonda ready! Add to your NetBite bag",
     ingredientsHeading: "Your Bonda Ingredients",
-    addonsHeading: "Vadai, Bajji, Chicken 65 & Chutney",
-    addonsSubtitle: "Add crispy veg or non-veg sides around your bonda",
+    addonsHeading: "Dishes to Add — Vadai, Bajji, Chicken 65 & Chutney",
+    addonsSubtitle: "Pick extra veg or non-veg dishes to place around your banana leaf",
     ingredients: SNACK_INGREDIENTS,
     addons: SNACK_ADDONS,
     sides: SNACK_SIDES,
@@ -407,11 +407,11 @@ export const MEAL_COURSES: Record<MealCategoryId, MealCourseConfig> = {
       cookingButtonLabel: "Searing Chicken Keema on Dosa...",
     },
     emptyHint:
-      "Plate starts empty — tap batter, podi or chicken keema to build your morning plate",
+      "Choose extra dishes below to add onto your morning banana leaf, then tap to roast",
     cookedHint: "Hot morning plate roasted crisp! Add to your NetBite bag",
     ingredientsHeading: "Tiffin Batter, Ghee & Kari Toppings",
-    addonsHeading: "Vadai, Omelette, Salna, Sambar & Chutneys",
-    addonsSubtitle: "Place crispy sides & steaming katori bowls around your leaf",
+    addonsHeading: "Dishes to Add — Vadai, Omelette, Salna, Sambar & Chutneys",
+    addonsSubtitle: "Pick extra tiffin dishes & steaming katori bowls to add to your leaf",
     ingredients: [
       {
         id: "bf-batter",
@@ -648,11 +648,11 @@ export const MEAL_COURSES: Record<MealCategoryId, MealCourseConfig> = {
       cookingButtonLabel: "Plating Hot Kari Gravies...",
     },
     emptyHint:
-      "Banana leaf starts empty — tap ghee, podi, fish fry & mutton chukka to plate your meals",
+      "Choose fish fry, mutton chukka, poriyal & katori dishes below to add onto your banana leaf",
     cookedHint: "Steaming South Indian meals plated fresh! Add to your NetBite bag",
     ingredientsHeading: "Rice Toppings & Kari Pour",
-    addonsHeading: "Fish Fry, Mutton Chukka, Poriyal & Curries",
-    addonsSubtitle: "Arrange crispy non-veg fries & traditional katori curries around the rice",
+    addonsHeading: "Dishes to Add — Fish Fry, Mutton Chukka, Poriyal & Curries",
+    addonsSubtitle: "Arrange crispy non-veg fries & traditional katori dishes around your meals",
     ingredients: [
       {
         id: "ml-ghee",
@@ -900,10 +900,10 @@ export const MEAL_COURSES: Record<MealCategoryId, MealCourseConfig> = {
       cookingButtonLabel: "Unsealing Steaming Meat Dum...",
     },
     emptyHint:
-      "Leaf starts empty — tap saffron, birista & meat masala layers to build your lunch",
+      "Choose chicken 65, mutton chukka, egg & raita dishes below to add onto your banana leaf",
     cookedHint: "Fragrant dum biryani unsealed hot! Add to your NetBite bag",
     ingredientsHeading: "Biryani Garnishes & Meat Masala",
-    addonsHeading: "Chicken 65, Mutton Chukka, Egg & Raita",
+    addonsHeading: "Dishes to Add — Chicken 65, Mutton Chukka, Egg & Raita",
     addonsSubtitle: "Place sizzling non-veg starters & cooling bowls around your biryani",
     ingredients: [
       {
@@ -1141,11 +1141,11 @@ export const MEAL_COURSES: Record<MealCategoryId, MealCourseConfig> = {
       cookingButtonLabel: "Flaking Hot with Pepper & Salna...",
     },
     emptyHint:
-      "Leaf starts empty — tap butter, ghee, chicken keema & salna to build your dinner",
+      "Choose salna, mutton chukka, omelette, kurma & paneer dishes below to add onto your banana leaf",
     cookedHint: "Flaky hot parottas tossed fresh! Add to your NetBite bag",
     ingredientsHeading: "Tawa Butter, Keema & Spice Finishes",
-    addonsHeading: "Salna, Mutton Chukka, Omelette, Kurma & Paneer",
-    addonsSubtitle: "Choose fiery non-veg fries, rich gravies & tawa sides",
+    addonsHeading: "Dishes to Add — Salna, Mutton Chukka, Omelette, Kurma & Paneer",
+    addonsSubtitle: "Pick fiery non-veg fries, rich gravies & tawa dishes for your leaf",
     ingredients: [
       {
         id: "dn-ghee",
@@ -1315,12 +1315,60 @@ export const MEAL_COURSE_ORDER: MealCategoryId[] = [
   "snacks",
 ];
 
+export const COOLING_QUICK_ADD_ITEMS: SnackSideOption[] = [
+  {
+    id: "side-cold-coffee",
+    name: "Iced Cold Coffee",
+    price: 45,
+    otherAppPrice: 75,
+    img: "/images/food/coffee.jpg",
+    description: "Chilled Madras degree cold coffee",
+    isVeg: true,
+  },
+  {
+    id: "side-ml-curd",
+    name: "Cooling Curd",
+    price: 15,
+    otherAppPrice: 25,
+    img: "/meals/meals-curd.png",
+    description: "Chilled curd cup with tadka & chilli",
+    isVeg: true,
+  },
+  {
+    id: "side-cool-raita",
+    name: "Onion Raita",
+    price: 15,
+    otherAppPrice: 28,
+    img: "/meals/lunch-raita.png",
+    description: "Chilled onion & roasted jeera raita",
+    isVeg: true,
+  },
+  {
+    id: "side-cool-payasam",
+    name: "Semiya Payasam",
+    price: 25,
+    otherAppPrice: 40,
+    img: "/meals/meals-payasam.png",
+    description: "Sweet cooling cardamom cashew payasam",
+    isVeg: true,
+  },
+  {
+    id: "side-cool-dessert",
+    name: "Gulab Jamun Cup",
+    price: 35,
+    otherAppPrice: 55,
+    img: "/images/food/dessert.jpg",
+    description: "Quick sweet treat before dispatch",
+    isVeg: true,
+  },
+];
+
 export const ALL_MENU_SIDES: SnackSideOption[] = Array.from(
   new Map(
-    MEAL_COURSE_ORDER.flatMap((id) => MEAL_COURSES[id].sides).map((s) => [
-      s.id,
-      s,
-    ])
+    [
+      ...MEAL_COURSE_ORDER.flatMap((id) => MEAL_COURSES[id].sides),
+      ...COOLING_QUICK_ADD_ITEMS,
+    ].map((s) => [s.id, s])
   ).values()
 );
 
@@ -1366,7 +1414,7 @@ export const SPEED_UP_MENU_ITEM: NetBiteMenuItem = {
   id: SPEED_UP_MENU_ITEM_ID,
   restaurant_id: "nb-bondabites-kitchen",
   name: "Make it faster (Priority Kadai Queue)",
-  description: "Jump the queue and get it ~2 minutes faster",
+  description: "Instant priority lane with zero kitchen wait",
   offline_price: 10,
   other_app_price: 25,
   is_veg: true,
@@ -1389,6 +1437,27 @@ export function sideOptionToMenuItem(
   };
 }
 
+export const BONDABITES_LIVE_KITCHEN_UUID =
+  "b0bda000-1111-4000-8000-000000000001";
+
+export function isLiveKitchenRestaurantId(
+  restaurantId: string | null | undefined
+): boolean {
+  return (
+    restaurantId === "nb-bondabites-kitchen" ||
+    restaurantId === BONDABITES_LIVE_KITCHEN_UUID
+  );
+}
+
+export function isSameCartRestaurant(
+  a: string | null | undefined,
+  b: string | null | undefined
+): boolean {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  return isLiveKitchenRestaurantId(a) && isLiveKitchenRestaurantId(b);
+}
+
 export const BONDABITES_KITCHEN: NetBiteRestaurant = {
   id: "nb-bondabites-kitchen",
   name: "NetBite Live Kitchen · All-Day Leaf",
@@ -1398,13 +1467,13 @@ export const BONDABITES_KITCHEN: NetBiteRestaurant = {
   address: "Thoraipakkam OMR Counter · Live Veg & Non-Veg Kitchen",
   lat: 12.9369,
   lng: 80.2367,
-  prep_mins: 5,
+  prep_mins: 15,
   rating: 4.9,
   verified_menu: true,
   is_veg_only: false,
   cover_image: "/bondabites/fried-bonda.png",
   tagline:
-    "Build-your-own Veg & Non-Veg Breakfast, Meals, Lunch, Dinner & Snacks fresh on a banana leaf · ₹0 Markup.",
+    "Live Build-Your-Own Veg & Non-Veg Breakfast, Meals, Lunch, Dinner & Snacks on banana leaf · ₹0 Markup.",
   commission_rate: 0,
   items: [
     ...ALL_MENU_SIDES.map((s) =>
@@ -1413,6 +1482,106 @@ export const BONDABITES_KITCHEN: NetBiteRestaurant = {
     SPEED_UP_MENU_ITEM,
   ],
 };
+
+export interface ResolvedCatalogOrderItem {
+  menu_item_id: string;
+  name: string;
+  offline_price: number;
+  other_app_price: number;
+  is_veg: boolean;
+}
+
+function matchUniqueIngredients(
+  segment: string,
+  ingredients: SnackIngredientOption[]
+): SnackIngredientOption[] | null {
+  if (segment === "base") return [];
+  const used = new Set<string>();
+  function dfs(rest: string): SnackIngredientOption[] | null {
+    for (const ing of ingredients) {
+      if (used.has(ing.id)) continue;
+      if (rest === ing.id) return [ing];
+      if (rest.startsWith(`${ing.id}-`)) {
+        used.add(ing.id);
+        const tail = dfs(rest.slice(ing.id.length + 1));
+        used.delete(ing.id);
+        if (tail) return [ing, ...tail];
+      }
+    }
+    return null;
+  }
+  return dfs(segment);
+}
+
+/** Resolves and computes authoritative counter pricing for any builder/side/speed-up item ID. */
+export function resolveBuilderCatalogItem(
+  menuItemId: string
+): ResolvedCatalogOrderItem | null {
+  if (menuItemId === SPEED_UP_MENU_ITEM_ID) {
+    return {
+      menu_item_id: SPEED_UP_MENU_ITEM.id,
+      name: SPEED_UP_MENU_ITEM.name,
+      offline_price: SPEED_UP_MENU_ITEM.offline_price,
+      other_app_price: SPEED_UP_MENU_ITEM.other_app_price,
+      is_veg: true,
+    };
+  }
+
+  const side = ALL_MENU_SIDES.find((s) => s.id === menuItemId);
+  if (side) {
+    return {
+      menu_item_id: side.id,
+      name: side.name,
+      offline_price: side.price,
+      other_app_price: side.otherAppPrice,
+      is_veg: side.isVeg,
+    };
+  }
+
+  const addonMatch = /^(snacks|breakfast|meals|lunch|dinner)-addon-(.+)$/.exec(
+    menuItemId
+  );
+  if (addonMatch) {
+    const course = MEAL_COURSES[addonMatch[1] as MealCategoryId];
+    const addon = course.addons.find((a) => a.id === addonMatch[2]);
+    if (!addon) return null;
+    return {
+      menu_item_id: menuItemId,
+      name: addon.fullName,
+      offline_price: addon.price,
+      other_app_price: addon.otherAppPrice,
+      is_veg: addon.isVeg,
+    };
+  }
+
+  const plateMatch =
+    /^(snacks|breakfast|meals|lunch|dinner)-(?:(veg|nv)-)?(S|M|L)-(.+)$/.exec(
+      menuItemId
+    );
+  if (!plateMatch) return null;
+
+  const course = MEAL_COURSES[plateMatch[1] as MealCategoryId];
+  const baseTag = plateMatch[2] ?? "veg";
+  const sizeId = plateMatch[3] as SnackSizeId;
+  const ings = matchUniqueIngredients(plateMatch[4], course.ingredients);
+  if (!ings) return null;
+
+  const variant = baseTag === "nv" ? course.nonVegVariant : course;
+  const sizeMeta = variant.sizes[sizeId];
+  const ingsSum = ings.reduce((s, ing) => s + ing.price, 0);
+  const ingsLabel = ings.map((ing) => ing.name).join(", ");
+
+  return {
+    menu_item_id: menuItemId,
+    name:
+      ings.length > 0
+        ? `${variant.dishLabel} · ${sizeMeta.label} (${ingsLabel})`
+        : `${variant.dishLabel} · ${sizeMeta.label}`,
+    offline_price: sizeMeta.basePrice + ingsSum,
+    other_app_price: sizeMeta.otherAppPrice + Math.round(ingsSum * 1.4),
+    is_veg: baseTag === "veg" && ings.every((ing) => ing.isVeg),
+  };
+}
 
 export interface GenericCartLine {
   item: NetBiteMenuItem;
@@ -1478,5 +1647,23 @@ export function appendWaitItemToOrder(
     grand_total: grandTotal,
     other_apps_total: otherAppsTotal,
     savings: Math.max(0, otherAppsTotal - grandTotal),
+  };
+}
+
+/** Marks an active NetBiteOrder as cancelled within the 2-minute cooling window. */
+export function cancelNetBiteOrder(
+  prev: NetBiteOrder,
+  reason?: string
+): NetBiteOrder {
+  const cancelledAt = new Date().toISOString();
+  return {
+    ...prev,
+    status: "CANCELLED",
+    live_status: "cancelled",
+    payment_status:
+      prev.payment_status === "paid" ? "refunded" : (prev.payment_status ?? "pending"),
+    cancelled_at: cancelledAt,
+    cancel_reason:
+      reason?.trim() || "Cancelled by customer within 2-minute cooling window",
   };
 }

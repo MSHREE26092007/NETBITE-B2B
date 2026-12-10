@@ -181,9 +181,18 @@ export async function fetchAdminOverview(): Promise<AdminOverviewPayload> {
 
   const orders: AdminOrderRow[] = rawOrders.map((o) => {
     const rest = restaurantLookup.get(o.restaurant_id);
-    const items = Array.isArray(o.items)
-      ? (o.items as AdminOrderItemSummary[])
+    const rawItems = Array.isArray(o.items)
+      ? (o.items as Array<AdminOrderItemSummary & { _nb_meta?: { order_status?: string } }>)
       : [];
+    const embeddedOrderStatus = rawItems[0]?._nb_meta?.order_status;
+    const isCancelled =
+      o.status === "cancelled" ||
+      embeddedOrderStatus?.toUpperCase() === "CANCELLED";
+    const items: AdminOrderItemSummary[] = rawItems.map((entry) => {
+      const copy = { ...entry };
+      delete copy._nb_meta;
+      return copy;
+    });
     return {
       id: o.id,
       restaurant_id: o.restaurant_id,
@@ -196,15 +205,19 @@ export async function fetchAdminOverview(): Promise<AdminOverviewPayload> {
       food_total: Number(o.food_total ?? 0),
       platform_fee: Number(o.platform_fee ?? 15),
       grand_total: Number(o.grand_total ?? 0),
-      status: String(o.status ?? "new"),
+      status: isCancelled ? "cancelled" : String(o.status ?? "new"),
       created_at: o.created_at,
     };
   });
 
-  const activeOrders = orders.filter((o) => o.status !== "delivered");
-  const gmv = orders.reduce((s, o) => s + o.grand_total, 0);
-  const platformFees = orders.reduce((s, o) => s + o.platform_fee, 0);
-  const savings = orders.reduce(
+  const nonCancelledOrders = orders.filter((o) => o.status !== "cancelled");
+  const activeOrders = orders.filter(
+    (o) => o.status !== "delivered" && o.status !== "cancelled"
+  );
+  const deliveredCount = orders.filter((o) => o.status === "delivered").length;
+  const gmv = nonCancelledOrders.reduce((s, o) => s + o.grand_total, 0);
+  const platformFees = nonCancelledOrders.reduce((s, o) => s + o.platform_fee, 0);
+  const savings = nonCancelledOrders.reduce(
     (s, o) => s + Math.max(0, Math.round(o.food_total * 0.25)),
     0
   );
@@ -236,7 +249,7 @@ export async function fetchAdminOverview(): Promise<AdminOverviewPayload> {
       savings,
       orderCount: orders.length,
       activeDeliveries: activeOrders.length,
-      deliveredCount: orders.length - activeOrders.length,
+      deliveredCount,
       restaurantCount: restaurants.length,
       openRestaurantCount: restaurants.filter((r) => r.is_open).length,
       verifiedRestaurantCount: restaurants.filter((r) => r.is_verified).length,

@@ -22,7 +22,7 @@ export async function POST(req: NextRequest) {
       {
         configured: false,
         error:
-          "Gemini API key not configured yet. Set GEMINI_API_KEY in E:\\b2b\\customer\\.env.local.",
+          "Gemini API key is not configured on the server yet. Add GEMINI_API_KEY in environment settings.",
       },
       { status: 503 }
     );
@@ -35,6 +35,7 @@ export async function POST(req: NextRequest) {
       voiceName?: string;
       activeOrderCount?: number;
       cartSummary?: string;
+      plateSummary?: string;
     };
 
     const requestedVoice = (body.voiceName ?? "Kore").trim();
@@ -48,6 +49,7 @@ export async function POST(req: NextRequest) {
       activeOrderCount:
         typeof body.activeOrderCount === "number" ? body.activeOrderCount : 0,
       cartSummary: body.cartSummary,
+      plateSummary: body.plateSummary,
     });
 
     const client = new GoogleGenAI({

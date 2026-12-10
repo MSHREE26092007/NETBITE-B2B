@@ -31,6 +31,7 @@ const VALID_ORDER_STATUSES = new Set([
   "ready",
   "picked_up",
   "delivered",
+  "cancelled",
 ]);
 
 export const ORDER_STAGE_MAP: Record<string, string> = {
@@ -40,6 +41,7 @@ export const ORDER_STAGE_MAP: Record<string, string> = {
   ready: "Ready for Pickup",
   picked_up: "Picked Up",
   delivered: "Delivered",
+  cancelled: "Closed Lost",
 };
 
 const CASE_STATUS_MAP: Record<string, string> = {
@@ -440,6 +442,54 @@ export async function syncOrderStatusToZoho(
   }
 }
 
+export async function syncOrderModificationToZoho(input: {
+  orderId: string;
+  foodTotal: number;
+  platformFee: number;
+  grandTotal: number;
+  itemsSummary: string;
+}): Promise<void> {
+  try {
+    const dealId = await findFirstId(
+      "Deals",
+      "NetBite_Order_ID",
+      input.orderId
+    );
+    if (dealId) {
+      await zohoUpdate("Deals", dealId, {
+        Amount: input.grandTotal,
+        NetBite_Food_Total: input.foodTotal,
+        NetBite_Platform_Fee: input.platformFee,
+        NetBite_Grand_Total: input.grandTotal,
+        Description: `Updated during 2-min cooling window: ${input.itemsSummary} | Food Total: ₹${input.foodTotal} | Platform Fee: ₹${input.platformFee} | Grand Total: ₹${input.grandTotal}`,
+      });
+    }
+  } catch (err) {
+    console.error("[zoho-crm] syncOrderModificationToZoho failed (non-fatal):", err);
+  }
+}
+
+export async function syncOrderCancellationToZoho(
+  orderId: string,
+  reason: string
+): Promise<void> {
+  try {
+    const dealId = await findFirstId(
+      "Deals",
+      "NetBite_Order_ID",
+      orderId
+    );
+    if (dealId) {
+      await zohoUpdate("Deals", dealId, {
+        Stage: "Closed Lost",
+        Description: `Cancelled by customer during 2-minute cooling window. Reason: ${reason}`,
+      });
+    }
+  } catch (err) {
+    console.error("[zoho-crm] syncOrderCancellationToZoho failed (non-fatal):", err);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Zoho Cases — Support Ticket Sync
 // ---------------------------------------------------------------------------
@@ -557,6 +607,7 @@ export function zohoStageToNetBiteStatus(stage: string): string | null {
     "Ready for Pickup": "ready",
     "Picked Up": "picked_up",
     Delivered: "delivered",
+    "Closed Lost": "cancelled",
     // Standard fallback stages
     Qualification: "new",
     "Value Proposition": "accepted",

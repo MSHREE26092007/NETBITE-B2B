@@ -2,19 +2,22 @@
 
 import { useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Check, Flame, RotateCcw, ShoppingBag, Sparkles, Utensils } from "lucide-react";
+import { Check, Flame, RotateCcw, ShoppingBag, Sparkles, Utensils, X } from "lucide-react";
 import type { NetBiteMenuItem, NetBiteRestaurant } from "@/lib/netbite-data";
 import { DietBadge } from "@/components/DietBadge";
 import {
   BONDABITES_KITCHEN,
   MEAL_COURSE_ORDER,
   MEAL_COURSES,
-  type DietPreference,
-  type MealCategoryId,
   type MealCourseConfig,
   type NonVegMainVariant,
   type SnackSizeId,
 } from "@/lib/snack-builder-data";
+import {
+  buildPlateSummarySnapshot,
+  usePlateStore,
+} from "@/store/plate";
+import { useCart } from "@/store/cart";
 
 interface PourParticle {
   id: number;
@@ -22,28 +25,6 @@ interface PourParticle {
   offsetX: number;
   targetX: number;
   targetY: number;
-}
-
-interface MealPlateDraft {
-  size: SnackSizeId;
-  isNonVegMain: boolean;
-  ingredients: string[];
-  addons: string[];
-  isCooked: boolean;
-  addedFeedback: boolean;
-  hint: string;
-}
-
-function createInitialDraft(courseId: MealCategoryId): MealPlateDraft {
-  return {
-    size: "M",
-    isNonVegMain: false,
-    ingredients: [],
-    addons: [],
-    isCooked: false,
-    addedFeedback: false,
-    hint: MEAL_COURSES[courseId].emptyHint,
-  };
 }
 
 interface SnackBuilderSectionProps {
@@ -58,15 +39,20 @@ export function SnackBuilderSection({
   onAddConfiguredSnack,
   onOpenCart,
 }: SnackBuilderSectionProps) {
-  const [activeMeal, setActiveMeal] = useState<MealCategoryId>("snacks");
-  const [dietMode, setDietMode] = useState<DietPreference>("all");
-  const [drafts, setDrafts] = useState<Record<MealCategoryId, MealPlateDraft>>({
-    snacks: createInitialDraft("snacks"),
-    breakfast: createInitialDraft("breakfast"),
-    meals: createInitialDraft("meals"),
-    lunch: createInitialDraft("lunch"),
-    dinner: createInitialDraft("dinner"),
-  });
+  const activeMeal = usePlateStore((s) => s.activeMeal);
+  const dietMode = usePlateStore((s) => s.dietMode);
+  const drafts = usePlateStore((s) => s.drafts);
+  const setActiveMeal = usePlateStore((s) => s.setActiveMeal);
+  const setStoreDietMode = usePlateStore((s) => s.setDietMode);
+  const setBaseStyle = usePlateStore((s) => s.setBaseStyle);
+  const setSize = usePlateStore((s) => s.setSize);
+  const toggleStoreAddon = usePlateStore((s) => s.toggleAddon);
+  const updateDraftHint = usePlateStore((s) => s.updateDraftHint);
+  const markCooked = usePlateStore((s) => s.markCooked);
+  const unCook = usePlateStore((s) => s.unCook);
+  const setAddedFeedback = usePlateStore((s) => s.setAddedFeedback);
+  const cartItems = useCart((s) => s.items);
+
   const [isCooking, setIsCooking] = useState(false);
   const [particles, setParticles] = useState<PourParticle[]>([]);
   const particleIdRef = useRef(0);
@@ -74,7 +60,18 @@ export function SnackBuilderSection({
 
   const course = MEAL_COURSES[activeMeal];
   const draft = drafts[activeMeal];
-  const useNonVegMain = dietMode === "veg" ? false : draft.isNonVegMain;
+  const plateSnapshot = buildPlateSummarySnapshot({
+    mealId: activeMeal,
+    dietMode,
+    draft,
+  });
+  const isPlateInCart =
+    draft.addedFeedback &&
+    plateSnapshot.cartItems.length > 0 &&
+    plateSnapshot.cartItems.some((ci) =>
+      cartItems.some((c) => c.menu_item_id === ci.id)
+    );
+  const useNonVegMain = plateSnapshot.isNonVegMain;
   const activeMain: MealCourseConfig | NonVegMainVariant = useNonVegMain
     ? course.nonVegVariant
     : course;
@@ -84,108 +81,26 @@ export function SnackBuilderSection({
     return [...list.filter((i) => !i.isVeg), ...list.filter((i) => i.isVeg)];
   }
 
-  const visibleIngredients = sortNonVegFirst(
-    dietMode === "veg"
-      ? course.ingredients.filter((i) => i.isVeg)
-      : course.ingredients
-  );
   const visibleAddons = sortNonVegFirst(
     dietMode === "veg" ? course.addons.filter((a) => a.isVeg) : course.addons
   );
 
-  function updateActiveDraft(updater: (prev: MealPlateDraft) => MealPlateDraft) {
-    setDrafts((prev) => ({
-      ...prev,
-      [activeMeal]: updater(prev[activeMeal]),
-    }));
-  }
-
-  function handleDietModeChange(nextMode: DietPreference) {
+  function handleDietModeChange(nextMode: "all" | "nonveg" | "veg") {
     if (isCooking || nextMode === dietMode) return;
-    setDietMode(nextMode);
-    setDrafts((prev) => {
-      const updated = { ...prev };
-      for (const mealId of MEAL_COURSE_ORDER) {
-        const c = MEAL_COURSES[mealId];
-        const d = prev[mealId];
-        if (nextMode === "veg") {
-          const vegIngIds = d.ingredients.filter(
-            (id) => c.ingredients.find((i) => i.id === id)?.isVeg !== false
-          );
-          const vegAddonIds = d.addons.filter(
-            (id) => c.addons.find((a) => a.id === id)?.isVeg !== false
-          );
-          const changed =
-            d.isNonVegMain ||
-            vegIngIds.length !== d.ingredients.length ||
-            vegAddonIds.length !== d.addons.length;
-          updated[mealId] = {
-            ...d,
-            isNonVegMain: false,
-            ingredients: vegIngIds,
-            addons: vegAddonIds,
-            isCooked: changed ? false : d.isCooked,
-            addedFeedback: changed ? false : d.addedFeedback,
-            hint: changed ? `Pure Veg ${c.dishLabel} selected` : d.hint,
-          };
-        } else if (nextMode === "nonveg") {
-          updated[mealId] = {
-            ...d,
-            isNonVegMain: true,
-            isCooked: d.isNonVegMain ? d.isCooked : false,
-            addedFeedback: d.isNonVegMain ? d.addedFeedback : false,
-            hint: `${c.nonVegVariant.dishLabel} special active`,
-          };
-        }
-      }
-      return updated;
-    });
+    setStoreDietMode(nextMode);
   }
 
   function handleBaseStyleChange(nextIsNonVeg: boolean) {
     if (isCooking) return;
-    if (nextIsNonVeg && dietMode === "veg") {
-      setDietMode("all");
-    } else if (!nextIsNonVeg && dietMode === "nonveg") {
-      setDietMode("all");
-    }
-    const nextTarget = nextIsNonVeg ? course.nonVegVariant : course;
-    updateActiveDraft((prev) => ({
-      ...prev,
-      isNonVegMain: nextIsNonVeg,
-      isCooked: false,
-      addedFeedback: false,
-      hint: `Switched base to ${nextTarget.dishLabel} (₹${nextTarget.sizes[prev.size].basePrice})`,
-    }));
+    setBaseStyle(nextIsNonVeg, activeMeal);
   }
 
   const sizeMeta = activeMain.sizes[draft.size];
-  const activeIngredientIds = draft.ingredients.filter((id) =>
-    visibleIngredients.some((i) => i.id === id)
-  );
   const activeAddonIds = draft.addons.filter((id) =>
     visibleAddons.some((a) => a.id === id)
   );
 
-  const ingredientsSum = activeIngredientIds.reduce((sum, id) => {
-    const ing = visibleIngredients.find((i) => i.id === id);
-    return sum + (ing ? ing.price : 0);
-  }, 0);
-  const addonsSum = activeAddonIds.reduce((sum, id) => {
-    const ad = visibleAddons.find((a) => a.id === id);
-    return sum + (ad ? ad.price : 0);
-  }, 0);
-
-  const configuredDishPrice = sizeMeta.basePrice + ingredientsSum;
-  const totalWithAddons = configuredDishPrice + addonsSum;
-  const otherAppsEstimate =
-    sizeMeta.otherAppPrice +
-    Math.round(ingredientsSum * 1.4) +
-    activeAddonIds.reduce((sum, id) => {
-      const ad = visibleAddons.find((a) => a.id === id);
-      return sum + (ad ? ad.otherAppPrice : 0);
-    }, 0) +
-    15;
+  const { addonsSum, totalWithAddons, otherAppsEstimate } = plateSnapshot;
 
   function triggerPourParticles(color: string, sourceEl?: HTMLElement | null) {
     let startOffset = 0;
@@ -212,39 +127,8 @@ export function SnackBuilderSection({
     }, 750);
   }
 
-  function toggleIngredient(
-    id: string,
-    e: React.MouseEvent<HTMLButtonElement>
-  ) {
-    if (isCooking) return;
-    const ing = course.ingredients.find((i) => i.id === id);
-    if (!ing) return;
-
-    const alreadySelected = draft.ingredients.includes(id);
-    if (!alreadySelected) {
-      triggerPourParticles(ing.particleColor, e.currentTarget);
-    }
-
-    updateActiveDraft((prev) => {
-      const nextIngs = alreadySelected
-        ? prev.ingredients.filter((x) => x !== id)
-        : [...prev.ingredients, id];
-      return {
-        ...prev,
-        isCooked: false,
-        addedFeedback: false,
-        ingredients: nextIngs,
-        hint:
-          nextIngs.length === 0
-            ? course.emptyHint
-            : alreadySelected
-              ? `${ing.name} removed`
-              : `${ing.name} added to your ${course.tabLabel.toLowerCase()} plate`,
-      };
-    });
-  }
-
   function toggleAddon(id: string, e: React.MouseEvent<HTMLButtonElement>) {
+    if (isCooking) return;
     const ad = course.addons.find((a) => a.id === id);
     if (!ad) return;
 
@@ -253,99 +137,30 @@ export function SnackBuilderSection({
       triggerPourParticles("#F5C032", e.currentTarget);
     }
 
-    updateActiveDraft((prev) => {
-      const nextAddons = alreadySelected
-        ? prev.addons.filter((x) => x !== id)
-        : [...prev.addons, id];
-      return {
-        ...prev,
-        addedFeedback: false,
-        addons: nextAddons,
-        hint: alreadySelected
-          ? `${ad.name} removed from banana leaf`
-          : `${ad.fullName} placed around your ${course.tabLabel.toLowerCase()}`,
-      };
-    });
+    toggleStoreAddon(id, activeMeal);
   }
 
   function handleCookOrAdd() {
     if (isCooking) return;
 
     if (!draft.isCooked) {
-      if (activeIngredientIds.length === 0 && visibleIngredients.length > 0) {
-        const firstIng = visibleIngredients[0];
-        updateActiveDraft((prev) => ({
-          ...prev,
-          ingredients: [firstIng.id],
-          hint: `${firstIng.name} added — ${activeMain.cookingButtonLabel.toLowerCase()}`,
-        }));
-      } else {
-        updateActiveDraft((prev) => ({
-          ...prev,
-          hint: activeMain.cookingButtonLabel,
-        }));
-      }
+      updateDraftHint(activeMain.cookingButtonLabel, activeMeal);
       setIsCooking(true);
       const targetMeal = activeMeal;
       window.setTimeout(() => {
         setIsCooking(false);
-        setDrafts((prev) => ({
-          ...prev,
-          [targetMeal]: {
-            ...prev[targetMeal],
-            isCooked: true,
-            hint: MEAL_COURSES[targetMeal].cookedHint,
-          },
-        }));
+        markCooked(targetMeal);
       }, 1450);
       return;
     }
 
-    const ingLabel =
-      activeIngredientIds.length > 0
-        ? activeIngredientIds
-            .map((id) => visibleIngredients.find((i) => i.id === id)?.name)
-            .filter(Boolean)
-            .join(", ")
-        : "Classic Counter Recipe";
+    if (isPlateInCart) {
+      onOpenCart();
+      return;
+    }
 
-    const hasNonVegIngredient = activeIngredientIds.some((id) => {
-      const ing = visibleIngredients.find((i) => i.id === id);
-      return ing ? !ing.isVeg : false;
-    });
-    const mainIsVeg = !useNonVegMain && !hasNonVegIngredient;
-    const baseTag = useNonVegMain ? "nv" : "veg";
-    const configKey = `${course.id}-${baseTag}-${draft.size}-${[...activeIngredientIds].sort().join("-") || "base"}`;
-
-    const mainItem: NetBiteMenuItem = {
-      id: configKey,
-      restaurant_id: BONDABITES_KITCHEN.id,
-      name: `${activeMain.dishLabel} · ${sizeMeta.label}`,
-      description: `${course.tabLabel} (${ingLabel}) · Exact Counter Price`,
-      offline_price: configuredDishPrice,
-      other_app_price:
-        sizeMeta.otherAppPrice + Math.round(ingredientsSum * 1.4),
-      is_veg: mainIsVeg,
-      is_bestseller: true,
-      image_url: activeMain.cookedImg,
-    };
-
-    const addonItems: NetBiteMenuItem[] = activeAddonIds
-      .map((id) => visibleAddons.find((a) => a.id === id))
-      .filter((a): a is NonNullable<typeof a> => Boolean(a))
-      .map((a) => ({
-        id: `${course.id}-addon-${a.id}`,
-        restaurant_id: BONDABITES_KITCHEN.id,
-        name: a.fullName,
-        description: `${course.tabLabel} banana leaf add-on`,
-        offline_price: a.price,
-        other_app_price: a.otherAppPrice,
-        is_veg: a.isVeg,
-        image_url: a.img,
-      }));
-
-    onAddConfiguredSnack(BONDABITES_KITCHEN, [mainItem, ...addonItems]);
-    updateActiveDraft((prev) => ({ ...prev, addedFeedback: true }));
+    onAddConfiguredSnack(BONDABITES_KITCHEN, plateSnapshot.cartItems);
+    setAddedFeedback(true, activeMeal);
     onOpenCart();
   }
 
@@ -368,9 +183,6 @@ export function SnackBuilderSection({
 
   const hasAnyNonVegOnPlate =
     useNonVegMain ||
-    activeIngredientIds.some(
-      (id) => visibleIngredients.find((i) => i.id === id)?.isVeg === false
-    ) ||
     activeAddonIds.some(
       (id) => visibleAddons.find((a) => a.id === id)?.isVeg === false
     );
@@ -448,8 +260,7 @@ export function SnackBuilderSection({
                 ? c.nonVegVariant.sizes.M.basePrice
                 : c.sizes.M.basePrice;
               const active = activeMeal === id;
-              const hasItemsOnLeaf =
-                d.ingredients.length > 0 || d.addons.length > 0;
+              const hasItemsOnLeaf = d.addons.length > 0;
               return (
                 <button
                   key={id}
@@ -517,14 +328,10 @@ export function SnackBuilderSection({
                       <button
                         key={sKey}
                         type="button"
+                        disabled={isCooking}
                         title={s.portionNote || s.label}
                         onClick={() => {
-                          updateActiveDraft((prev) => ({
-                            ...prev,
-                            size: sKey,
-                            addedFeedback: false,
-                            hint: `Size updated to ${s.label} (₹${s.basePrice} base)`,
-                          }));
+                          if (!isCooking) setSize(sKey, activeMeal);
                         }}
                         className={`flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-bold transition ${
                           active
@@ -594,81 +401,30 @@ export function SnackBuilderSection({
               )}
             </div>
 
-            {/* Ingredients / Fillings */}
+            {/* Plate Add-ons (Extra Dishes to Add on Your Leaf) */}
             <div className="space-y-3 rounded-3xl border border-[#262626] bg-[#161616]/90 p-5">
               <div className="flex items-center gap-3">
                 <h3 className="text-base font-bold italic text-white">
                   {dietMode === "veg"
-                    ? "Pure Veg Toppings & Batter"
-                    : course.ingredientsHeading}
-                </h3>
-                <div className="h-[2px] flex-1 rounded-full bg-gradient-to-r from-[#FF5A1F] to-[#FF5A1F]/10" />
-              </div>
-
-              <div
-                className={`grid gap-2.5 sm:gap-3 ${
-                  visibleIngredients.length <= 4
-                    ? "grid-cols-4"
-                    : "grid-cols-3 sm:grid-cols-5"
-                }`}
-              >
-                {visibleIngredients.map((ing) => {
-                  const active = activeIngredientIds.includes(ing.id);
-                  return (
-                    <button
-                      key={ing.id}
-                      type="button"
-                      onClick={(e) => toggleIngredient(ing.id, e)}
-                      className="group flex flex-col items-center gap-1.5 text-center transition active:scale-95"
-                    >
-                      <span
-                        className={`relative grid aspect-square w-full max-w-[76px] place-items-center rounded-full border-2 bg-[#0D0D0D] p-1.5 transition ${
-                          active
-                            ? "border-[#FF5A1F] shadow-[0_0_18px_rgba(255,90,31,0.35)]"
-                            : "border-[#262626] group-hover:border-white/30"
-                        }`}
-                      >
-                        <img
-                          src={ing.img}
-                          alt={ing.name}
-                          className="h-full w-full rounded-full object-contain"
-                        />
-                        <DietBadge
-                          isVeg={ing.isVeg}
-                          size="xs"
-                          className="absolute -left-0.5 -top-0.5"
-                        />
-                        {active && (
-                          <span className="absolute -right-1 -top-1 grid h-5 w-5 place-items-center rounded-full bg-[#FF5A1F] text-white shadow">
-                            <Check className="h-3 w-3 stroke-[3]" />
-                          </span>
-                        )}
-                      </span>
-                      <span className="text-[11px] font-semibold leading-tight text-white sm:text-xs">
-                        {ing.name}
-                      </span>
-                      <span className="font-mono text-[11px] font-bold text-[#FF5A1F]">
-                        +₹{ing.price}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Plate Add-ons */}
-            <div className="space-y-3 rounded-3xl border border-[#262626] bg-[#161616]/90 p-5">
-              <div className="flex items-center gap-3">
-                <h3 className="text-base font-bold italic text-white">
-                  {dietMode === "veg"
-                    ? "Pure Veg Sides & Chutneys"
+                    ? "Dishes to Add — Pure Veg Sides & Chutneys"
                     : course.addonsHeading}
                 </h3>
                 <div className="h-[2px] flex-1 rounded-full bg-gradient-to-r from-[#FF5A1F] to-[#FF5A1F]/10" />
+                <span
+                  className={`shrink-0 rounded-full px-2.5 py-0.5 font-mono text-[10px] font-bold ${
+                    plateSnapshot.addons.length > 0
+                      ? "bg-[#B8FF3B]/15 text-[#B8FF3B] ring-1 ring-[#B8FF3B]/35"
+                      : "bg-[#0D0D0D] text-[#A1A1AA] ring-1 ring-[#262626]"
+                  }`}
+                >
+                  {plateSnapshot.addons.length > 0
+                    ? `${plateSnapshot.addons.length} added · +₹${addonsSum}`
+                    : "Tap to add"}
+                </span>
               </div>
               <p className="text-xs text-[#A1A1AA]">
                 {dietMode === "veg"
-                  ? "Select crispy pure-veg companions for your banana leaf"
+                  ? "Pick crispy pure-veg dishes to add onto your banana leaf"
                   : course.addonsSubtitle}
               </p>
 
@@ -751,7 +507,7 @@ export function SnackBuilderSection({
                     {isCooking
                       ? activeMain.cookingButtonLabel
                       : draft.isCooked
-                        ? draft.addedFeedback
+                        ? isPlateInCart
                           ? "Added! View NetBite Cart"
                           : "Add to Cart"
                         : activeMain.cookButtonLabel}
@@ -761,7 +517,7 @@ export function SnackBuilderSection({
                 <span className="inline-flex items-center gap-2 font-mono">
                   {addonsSum > 0 && (
                     <span className="rounded-full bg-black/20 px-2 py-0.5 text-xs">
-                      +₹{addonsSum} sides
+                      +₹{addonsSum} dishes
                     </span>
                   )}
                   <span className="text-lg font-extrabold">
@@ -774,12 +530,7 @@ export function SnackBuilderSection({
                 <button
                   type="button"
                   onClick={() => {
-                    updateActiveDraft((prev) => ({
-                      ...prev,
-                      isCooked: false,
-                      addedFeedback: false,
-                      hint: `Adjust ${course.tabLabel.toLowerCase()} toppings anytime`,
-                    }));
+                    unCook(activeMeal);
                   }}
                   className="mx-auto flex items-center gap-1.5 text-xs font-medium text-[#A1A1AA] hover:text-white"
                 >
@@ -904,56 +655,52 @@ export function SnackBuilderSection({
                 <div
                   className={`absolute left-1/2 top-[41%] z-10 aspect-square -translate-x-1/2 -translate-y-1/2 transition-all duration-300 ${plateItemScaleClass}`}
                 >
-                  {activeIngredientIds.length > 0 && (
-                    <>
-                      <motion.img
-                        key={`${course.id}-${useNonVegMain ? "nv" : "veg"}-raw`}
-                        src={activeMain.rawImg}
-                        alt={activeMain.rawAlt}
-                        initial={{ opacity: 0, scale: 0.55 }}
-                        animate={
-                          isCooking
-                            ? {
-                                opacity: 1,
-                                scale: [1, 1.05, 0.98, 1.04],
-                                rotate: [-2, 2, -2, 1],
-                              }
-                            : {
-                                opacity:
-                                  draft.isCooked &&
-                                  activeMain.rawImg !== activeMain.cookedImg
-                                    ? 0
-                                    : 1,
-                                scale:
-                                  draft.isCooked &&
-                                  activeMain.rawImg !== activeMain.cookedImg
-                                    ? 1.06
-                                    : 1,
-                                rotate: 0,
-                              }
-                        }
-                        transition={
-                          isCooking
-                            ? { repeat: Infinity, duration: 0.25 }
-                            : { duration: 0.4 }
-                        }
-                        className="pointer-events-none absolute inset-0 h-full w-full object-contain drop-shadow-[0_12px_18px_rgba(0,0,0,0.65)]"
-                      />
-                      {activeMain.rawImg !== activeMain.cookedImg && (
-                        <motion.img
-                          key={`${course.id}-${useNonVegMain ? "nv" : "veg"}-cooked`}
-                          src={activeMain.cookedImg}
-                          alt={activeMain.cookedAlt}
-                          initial={false}
-                          animate={{
-                            opacity: draft.isCooked ? 1 : 0,
-                            scale: draft.isCooked ? 1 : 0.88,
-                          }}
-                          transition={{ duration: 0.45 }}
-                          className="pointer-events-none absolute inset-0 h-full w-full object-contain drop-shadow-[0_14px_22px_rgba(255,106,20,0.32)]"
-                        />
-                      )}
-                    </>
+                  <motion.img
+                    key={`${course.id}-${useNonVegMain ? "nv" : "veg"}-raw`}
+                    src={activeMain.rawImg}
+                    alt={activeMain.rawAlt}
+                    initial={{ opacity: 0, scale: 0.55 }}
+                    animate={
+                      isCooking
+                        ? {
+                            opacity: 1,
+                            scale: [1, 1.05, 0.98, 1.04],
+                            rotate: [-2, 2, -2, 1],
+                          }
+                        : {
+                            opacity:
+                              draft.isCooked &&
+                              activeMain.rawImg !== activeMain.cookedImg
+                                ? 0
+                                : 1,
+                            scale:
+                              draft.isCooked &&
+                              activeMain.rawImg !== activeMain.cookedImg
+                                ? 1.06
+                                : 1,
+                            rotate: 0,
+                          }
+                    }
+                    transition={
+                      isCooking
+                        ? { repeat: Infinity, duration: 0.25 }
+                        : { duration: 0.4 }
+                    }
+                    className="pointer-events-none absolute inset-0 h-full w-full object-contain drop-shadow-[0_12px_18px_rgba(0,0,0,0.65)]"
+                  />
+                  {activeMain.rawImg !== activeMain.cookedImg && (
+                    <motion.img
+                      key={`${course.id}-${useNonVegMain ? "nv" : "veg"}-cooked`}
+                      src={activeMain.cookedImg}
+                      alt={activeMain.cookedAlt}
+                      initial={false}
+                      animate={{
+                        opacity: draft.isCooked ? 1 : 0,
+                        scale: draft.isCooked ? 1 : 0.88,
+                      }}
+                      transition={{ duration: 0.45 }}
+                      className="pointer-events-none absolute inset-0 h-full w-full object-contain drop-shadow-[0_14px_22px_rgba(255,106,20,0.32)]"
+                    />
                   )}
 
                   {/* Flame Effect while cooking */}
@@ -1028,6 +775,63 @@ export function SnackBuilderSection({
               <p className="mt-3 text-center text-xs text-[#A1A1AA]">
                 {draft.hint}
               </p>
+
+              {/* On Your Leaf Now: Live Check Strip for Added Dishes */}
+              <div className="mt-3 rounded-2xl border border-[#262626] bg-[#0D0D0D] p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#A1A1AA]">
+                    On Your Leaf Now ({plateSnapshot.addons.length} {plateSnapshot.addons.length === 1 ? "added dish" : "added dishes"})
+                  </span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-bold ${
+                      isPlateInCart
+                        ? "bg-[#B8FF3B]/20 text-[#B8FF3B]"
+                        : draft.isCooked
+                          ? "bg-emerald-500/20 text-emerald-300"
+                          : "bg-[#161616] text-[#A1A1AA]"
+                    }`}
+                  >
+                    {isPlateInCart
+                      ? "In Bag ✓"
+                      : draft.isCooked
+                        ? "Cooked & Ready"
+                        : "Draft Plate"}
+                  </span>
+                </div>
+
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-[#B8FF3B]/35 bg-[#B8FF3B]/10 px-2.5 py-1 text-[11px] font-semibold text-white">
+                    <DietBadge isVeg={!useNonVegMain} size="xs" />
+                    <span>
+                      {activeMain.dishLabel} ({draft.size}) · ₹{sizeMeta.basePrice}
+                    </span>
+                  </span>
+
+                  {plateSnapshot.addons.map((ad) => (
+                    <button
+                      key={ad.id}
+                      type="button"
+                      disabled={isCooking}
+                      onClick={() => toggleStoreAddon(ad.id, activeMeal)}
+                      title={`Remove ${ad.fullName} from banana leaf`}
+                      className="inline-flex items-center gap-1 rounded-full border border-sky-400/35 bg-sky-500/10 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:border-rose-400 hover:bg-rose-500/15"
+                    >
+                      <DietBadge isVeg={ad.isVeg} size="xs" />
+                      <span>{ad.name}</span>
+                      <span className="font-mono text-[10px] text-[#B8FF3B]">
+                        {ad.price === 0 ? "Free" : `+₹${ad.price}`}
+                      </span>
+                      <X className="h-3 w-3 text-[#A1A1AA]" />
+                    </button>
+                  ))}
+
+                  {plateSnapshot.addons.length === 0 && (
+                    <span className="text-[11px] text-[#A1A1AA]">
+                      No extra dishes added yet — tap dishes on the left to place on your banana leaf.
+                    </span>
+                  )}
+                </div>
+              </div>
 
               {/* NetBite Transparent Pricing Comparison Footer */}
               <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#262626] bg-[#0D0D0D] px-4 py-3 font-mono text-xs">

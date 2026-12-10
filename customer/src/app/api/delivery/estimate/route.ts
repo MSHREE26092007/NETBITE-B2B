@@ -4,6 +4,7 @@ import {
   PorterAdapter,
   ShiprocketQuickAdapter,
 } from "@/lib/logistics";
+import { signDeliveryQuote } from "@/lib/order-access";
 import { estimateCourierRates } from "@/lib/pricing";
 import { getRoadRoute } from "@/lib/road-routing";
 
@@ -80,6 +81,15 @@ export async function POST(req: NextRequest) {
 
     const rideEtaMins = road.rideMins;
     const totalEtaMins = rideEtaMins + Number(prepMins);
+    const quoteToken = signDeliveryQuote({
+      restaurantLat,
+      restaurantLng,
+      customerLat,
+      customerLng,
+      deliveryFee: bestFee,
+      distanceKm: road.distanceKm,
+      rideEtaMins,
+    });
 
     return NextResponse.json({
       deliveryFee: bestFee,
@@ -89,6 +99,7 @@ export async function POST(req: NextRequest) {
       pickupStreet: road.pickupStreet,
       dropStreet: road.dropStreet,
       routeSource: road.source,
+      quoteToken,
       isEstimated: !hasLivePartnerQuote,
       note: hasLivePartnerQuote
         ? "Live partner rate + street route applied"

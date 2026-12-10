@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getDemoStore, isDemoMode } from "@/lib/demo/data";
 import { CHENNAI_ZONES, type NetBiteRestaurant } from "@/lib/netbite-data";
+import { BONDABITES_KITCHEN } from "@/lib/snack-builder-data";
 import { createServerSupabase } from "@/lib/supabase/server";
 
 export async function GET() {
@@ -84,7 +85,7 @@ export async function GET() {
           address: `${r.area}, Chennai`,
           lat: zoneMatch.lat,
           lng: zoneMatch.lng,
-          prep_mins: 18,
+          prep_mins: 0,
           rating: 4.8,
           verified_menu: true,
           is_veg_only: items.every((m) => Boolean(m.is_veg)),
@@ -106,6 +107,17 @@ export async function GET() {
     } catch {
       // Keep fallback empty/partial cleanly
     }
+  }
+
+  // Always make NetBite Live Kitchen Instant counter sides & cooling items searchable
+  if (
+    !restaurants.some(
+      (r) =>
+        r.id === BONDABITES_KITCHEN.id ||
+        r.name.toLowerCase().includes("netbite live kitchen")
+    )
+  ) {
+    restaurants.push(BONDABITES_KITCHEN);
   }
 
   return NextResponse.json({ restaurants });

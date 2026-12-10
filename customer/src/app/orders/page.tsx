@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
+  Ban,
   CheckCircle2,
   Clock,
   FileText,
@@ -15,18 +16,30 @@ import {
   Sparkles,
   Store,
   TicketCheck,
+  Timer,
 } from "lucide-react";
 import { InstantInvoiceModal } from "@/components/InstantInvoiceModal";
 import { OrderTracker2D } from "@/components/OrderTracker2D";
 import { useVoiceAgent } from "@/components/VoiceAgentProvider";
 import { buildInvoiceFromNetBiteOrder, type InvoiceData } from "@/lib/invoice";
-import type { NetBiteOrder } from "@/lib/netbite-data";
+import {
+  getCoolingWindowRemainingSecs,
+  type NetBiteOrder,
+} from "@/lib/netbite-data";
+import {
+  appendWaitItemToOrder,
+  cancelNetBiteOrder,
+} from "@/lib/snack-builder-data";
+import { saveOrderToCustomerHistory } from "@/lib/supabase";
 import { subscribeToSupportTickets } from "@/lib/support-tickets";
 import {
   CATEGORY_LABELS,
   type SupportTicketRecord,
 } from "@/lib/support-ticket-types";
-import { useCustomerOrderHistory } from "@/lib/supabase/netbite-hooks";
+import {
+  useCreateNetBiteOrder,
+  useCustomerOrderHistory,
+} from "@/lib/supabase/netbite-hooks";
 
 const STATUS_STYLES: Record<
   string,
@@ -62,12 +75,21 @@ const STATUS_STYLES: Record<
     className: "border-[#262626] bg-[#0D0D0D] text-[#A1A1AA]",
     isActive: false,
   },
+  cancelled: {
+    label: "Cancelled",
+    className: "border-rose-500/45 bg-rose-500/15 text-rose-300",
+    isActive: false,
+  },
 };
 
 export default function OrderHistoryPage() {
-  const { orders, loading, userEmail } = useCustomerOrderHistory();
-  const [filterMode, setFilterMode] = useState<"all" | "active" | "delivered">("all");
+  const { orders, loading, userEmail, refresh } = useCustomerOrderHistory();
+  const { syncWaitItem, cancelActiveOrder } = useCreateNetBiteOrder();
+  const [filterMode, setFilterMode] = useState<
+    "all" | "active" | "delivered" | "cancelled"
+  >("all");
   const [searchQuery, setSearchQuery] = useState("");
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [activeTrackerOrder, setActiveTrackerOrder] =
     useState<NetBiteOrder | null>(null);
   const [activeInvoice, setActiveInvoice] = useState<InvoiceData | null>(null);
@@ -77,6 +99,11 @@ export default function OrderHistoryPage() {
   const { openCallModal } = useVoiceAgent();
 
   useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  useEffect(() => {
     return subscribeToSupportTickets(setSupportTickets);
   }, []);
 
@@ -84,9 +111,11 @@ export default function OrderHistoryPage() {
     const q = searchQuery.trim().toLowerCase();
     return orders.filter((o) => {
       const live = o.live_status ?? "new";
-      const isDelivered = live === "delivered" || o.status === "DELIVERED";
-      if (filterMode === "active" && isDelivered) return false;
+      const isCancelled = live === "cancelled" || o.status === "CANCELLED";
+      const isDelivered = !isCancelled && (live === "delivered" || o.status === "DELIVERED");
+      if (filterMode === "active" && (isDelivered || isCancelled)) return false;
       if (filterMode === "delivered" && !isDelivered) return false;
+      if (filterMode === "cancelled" && !isCancelled) return false;
       if (q) {
         const hay = [
           o.id,
@@ -104,7 +133,10 @@ export default function OrderHistoryPage() {
   }, [orders, filterMode, searchQuery]);
 
   const totalSaved = useMemo(
-    () => orders.reduce((s, o) => s + Number(o.savings ?? 0), 0),
+    () =>
+      orders
+        .filter((o) => o.live_status !== "cancelled" && o.status !== "CANCELLED")
+        .reduce((s, o) => s + Number(o.savings ?? 0), 0),
     [orders]
   );
 
@@ -206,6 +238,7 @@ export default function OrderHistoryPage() {
                 { id: "all", label: "All" },
                 { id: "active", label: "Active" },
                 { id: "delivered", label: "Delivered" },
+                { id: "cancelled", label: "Cancelled" },
               ] as const
             ).map((tab) => (
               <button
@@ -258,18 +291,33 @@ export default function OrderHistoryPage() {
         ) : (
           <div className="space-y-4">
             {filteredOrders.map((order) => {
-              const liveKey = order.live_status ?? "new";
+              const isCancelled =
+                order.live_status === "cancelled" || order.status === "CANCELLED";
+              const liveKey = isCancelled ? "cancelled" : (order.live_status ?? "new");
               const st = STATUS_STYLES[liveKey] ?? STATUS_STYLES.new;
               const invoice = buildInvoiceFromNetBiteOrder(order);
               const dateLabel = new Date(order.created_at).toLocaleString("en-IN", {
                 dateStyle: "medium",
                 timeStyle: "short",
               });
+              const coolingSecs = isCancelled
+                ? 0
+                : ["picked_up", "delivered"].includes(liveKey)
+                  ? 0
+                  : getCoolingWindowRemainingSecs(order.created_at, nowMs);
+              const coolingLabel = `${String(Math.floor(coolingSecs / 60)).padStart(
+                2,
+                "0"
+              )}:${String(coolingSecs % 60).padStart(2, "0")}`;
 
               return (
                 <article
                   key={order.id}
-                  className="rounded-3xl border border-[#262626] bg-[#161616] p-5 transition hover:border-[#B8FF3B]/45 sm:p-6"
+                  className={`rounded-3xl border bg-[#161616] p-5 transition sm:p-6 ${
+                    isCancelled
+                      ? "border-rose-500/35"
+                      : "border-[#262626] hover:border-[#B8FF3B]/45"
+                  }`}
                 >
                   <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#262626] pb-4">
                     <div>
@@ -285,11 +333,19 @@ export default function OrderHistoryPage() {
                         >
                           {st.isActive ? (
                             <Radio className="h-2.5 w-2.5 animate-pulse" />
+                          ) : isCancelled ? (
+                            <Ban className="h-2.5 w-2.5" />
                           ) : (
                             <CheckCircle2 className="h-2.5 w-2.5" />
                           )}
                           {st.label}
                         </span>
+                        {coolingSecs > 0 && (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-[#B8FF3B]/45 bg-[#B8FF3B]/15 px-2.5 py-0.5 font-mono text-[10px] font-bold text-[#B8FF3B]">
+                            <Timer className="h-2.5 w-2.5 animate-pulse" />
+                            2-Min Cooling: {coolingLabel} left
+                          </span>
+                        )}
                       </div>
 
                       <h2 className="mt-2 text-lg font-bold text-white sm:text-xl">
@@ -314,10 +370,38 @@ export default function OrderHistoryPage() {
                       <div className="text-[11px] text-[#A1A1AA]">
                         {order.payment_method === "cod"
                           ? "Cash on Delivery"
-                          : "UPI QR on Delivery"}
+                          : order.payment_method === "razorpay"
+                            ? "Online (Razorpay)"
+                            : "UPI QR on Delivery"}
+                        {" · "}
+                        <span
+                          className={
+                            isCancelled
+                              ? "font-bold text-rose-300"
+                              : order.payment_status === "paid"
+                                ? "font-bold text-emerald-400"
+                                : "font-bold text-amber-300"
+                          }
+                        >
+                          {isCancelled
+                            ? order.payment_status === "refunded"
+                              ? "Refunded ✓"
+                              : "Voided Free (₹0 due)"
+                            : order.payment_status === "paid"
+                              ? "Paid ✓"
+                              : "Payment Pending"}
+                        </span>
                       </div>
-                      <span className="mt-1 inline-block rounded-full bg-[#B8FF3B]/15 px-2 py-0.5 text-[10px] font-bold text-[#B8FF3B]">
-                        Saved ₹{order.savings}
+                      <span
+                        className={`mt-1 inline-block rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          isCancelled
+                            ? "bg-rose-500/15 text-rose-300"
+                            : "bg-[#B8FF3B]/15 text-[#B8FF3B]"
+                        }`}
+                      >
+                        {isCancelled
+                          ? "Cancelled in Cooling Window"
+                          : `Saved ₹${order.savings}`}
                       </span>
                     </div>
                   </div>
@@ -347,7 +431,7 @@ export default function OrderHistoryPage() {
                         className="inline-flex items-center gap-1.5 rounded-xl border border-[#262626] bg-[#0D0D0D] px-4 py-2.5 text-xs font-bold text-white transition hover:border-[#B8FF3B]"
                       >
                         <Radio className="h-3.5 w-3.5 text-[#FF5A1F]" />
-                        Track Live
+                        {coolingSecs > 0 ? `Add / Cancel (${coolingLabel})` : "Track Live"}
                       </button>
 
                       <button
@@ -443,6 +527,50 @@ export default function OrderHistoryPage() {
       <OrderTracker2D
         order={activeTrackerOrder}
         onClose={() => setActiveTrackerOrder(null)}
+        onAddOrderItem={async (item) => {
+          if (!activeTrackerOrder) return { ok: false, error: "No active order." };
+          const previous = activeTrackerOrder;
+          const updated = appendWaitItemToOrder(activeTrackerOrder, item);
+          saveOrderToCustomerHistory(updated);
+          setActiveTrackerOrder(updated);
+          const res = await syncWaitItem(activeTrackerOrder.id, item.menu_item_id);
+          if (!res.ok) {
+            saveOrderToCustomerHistory(previous);
+            setActiveTrackerOrder(previous);
+          } else {
+            void refresh();
+          }
+          return res;
+        }}
+        onCancelOrder={async (reason) => {
+          if (!activeTrackerOrder) return { ok: false, error: "No active order." };
+          try {
+            await cancelActiveOrder(activeTrackerOrder.id, reason);
+            const cancelledOrder = cancelNetBiteOrder(activeTrackerOrder, reason);
+            saveOrderToCustomerHistory(cancelledOrder);
+            setActiveTrackerOrder(cancelledOrder);
+            void refresh();
+            return { ok: true };
+          } catch (err) {
+            return {
+              ok: false,
+              error:
+                err instanceof Error
+                  ? err.message
+                  : "Unable to cancel order within cooling window.",
+            };
+          }
+        }}
+        onSwitchPrepMode={(nextMode) => {
+          if (!activeTrackerOrder) return;
+          const updated: NetBiteOrder = {
+            ...activeTrackerOrder,
+            prep_mode: nextMode,
+            prep_mins: nextMode === "instant" ? 0 : 5,
+          };
+          saveOrderToCustomerHistory(updated);
+          setActiveTrackerOrder(updated);
+        }}
       />
 
       <InstantInvoiceModal

@@ -9,9 +9,18 @@ import {
   syncOrderStatusToZoho,
   syncRestaurantStatusToZoho,
 } from "@/lib/zoho-crm";
-import { createServerSupabase } from "@/lib/supabase/server";
+import { getAuthenticatedPartnerContext } from "@/lib/zoho-partner-auth";
 
 export const runtime = "nodejs";
+
+const ALLOWED_ORDER_STATUSES = new Set([
+  "new",
+  "accepted",
+  "preparing",
+  "ready",
+  "picked_up",
+  "delivered",
+]);
 
 export async function POST(req: NextRequest) {
   try {
@@ -28,64 +37,61 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const supabase = await createServerSupabase();
-    if (!supabase) {
-      return NextResponse.json({ error: "Authentication is not configured" }, { status: 503 });
+    const auth = await getAuthenticatedPartnerContext();
+    if (!auth.ok) {
+      return NextResponse.json({ error: auth.error }, { status: auth.status });
     }
-    const { data: userData, error: userError } = await supabase.auth.getUser();
-    if (userError || !userData.user) {
-      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
-    }
-    const { data: profile, error: profileError } = await supabase
-      .from("users")
-      .select("id")
-      .eq("auth_id", userData.user.id)
-      .maybeSingle();
-    if (profileError) throw profileError;
-    const ownerId = profile?.id ?? userData.user.id;
 
     if (body.type === "order" && body.status) {
-      const allowedStatuses = new Set([
-        "new",
-        "accepted",
-        "preparing",
-        "ready",
-        "picked_up",
-        "delivered",
-      ]);
-      if (!allowedStatuses.has(body.status)) {
-        return NextResponse.json({ error: "Invalid order status" }, { status: 400 });
+      if (!ALLOWED_ORDER_STATUSES.has(body.status)) {
+        return NextResponse.json(
+          { error: "Invalid order status" },
+          { status: 400 }
+        );
       }
-      const { data: order } = await supabase
+
+      const { data: order } = await auth.supabase
         .from("orders")
         .select("restaurant_id")
         .eq("id", body.id)
         .maybeSingle();
+
       if (!order) {
         return NextResponse.json({ error: "Order not found" }, { status: 404 });
       }
-      const { data: restaurant } = await supabase
+
+      const { data: restaurant } = await auth.supabase
         .from("restaurants")
         .select("id")
         .eq("id", order.restaurant_id)
-        .eq("owner_id", ownerId)
+        .in("owner_id", auth.ownerIds)
         .maybeSingle();
+
       if (!restaurant) {
-        return NextResponse.json({ error: "Restaurant authorization required" }, { status: 403 });
+        return NextResponse.json(
+          { error: "Restaurant authorization required" },
+          { status: 403 }
+        );
       }
+
       syncOrderStatusToZoho(body.id, body.status).catch((err) => {
         console.error("[vendor sync-status] order sync error:", err);
       });
     } else if (body.type === "restaurant") {
-      const { data: restaurant } = await supabase
+      const { data: restaurant } = await auth.supabase
         .from("restaurants")
         .select("id, is_open, is_verified")
         .eq("id", body.id)
-        .eq("owner_id", ownerId)
+        .in("owner_id", auth.ownerIds)
         .maybeSingle();
+
       if (!restaurant) {
-        return NextResponse.json({ error: "Restaurant authorization required" }, { status: 403 });
+        return NextResponse.json(
+          { error: "Restaurant authorization required" },
+          { status: 403 }
+        );
       }
+
       syncRestaurantStatusToZoho(body.id, {
         is_open: restaurant.is_open,
         is_verified: restaurant.is_verified,

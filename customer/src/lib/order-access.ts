@@ -30,6 +30,114 @@ function orderAccessToken(orderId: string): string {
     .digest("hex");
 }
 
+function safeEqualStrings(provided: string, expected: string): boolean {
+  const providedBytes = Buffer.from(provided);
+  const expectedBytes = Buffer.from(expected);
+  return (
+    providedBytes.length === expectedBytes.length &&
+    timingSafeEqual(providedBytes, expectedBytes)
+  );
+}
+
+const DELIVERY_QUOTE_TTL_MS = 20 * 60 * 1000;
+
+export interface DeliveryQuoteInput {
+  restaurantLat: number;
+  restaurantLng: number;
+  customerLat: number;
+  customerLng: number;
+  deliveryFee: number;
+  distanceKm: number;
+  rideEtaMins: number;
+}
+
+export interface VerifiedDeliveryQuote {
+  deliveryFee: number;
+  distanceKm: number;
+  rideEtaMins: number;
+}
+
+/** Signs a short-lived HMAC delivery estimate token bound to pickup/drop coordinates. */
+export function signDeliveryQuote(quote: DeliveryQuoteInput): string {
+  const payload = Buffer.from(
+    JSON.stringify({
+      rlat: quote.restaurantLat.toFixed(4),
+      rlng: quote.restaurantLng.toFixed(4),
+      clat: quote.customerLat.toFixed(4),
+      clng: quote.customerLng.toFixed(4),
+      fee: Math.round(quote.deliveryFee),
+      km: Math.round(quote.distanceKm * 100) / 100,
+      eta: Math.max(1, Math.round(quote.rideEtaMins)),
+      exp: Date.now() + DELIVERY_QUOTE_TTL_MS,
+    })
+  ).toString("base64url");
+  const sig = createHmac("sha256", getOrderAccessSecret())
+    .update(`delivery-quote:${payload}`)
+    .digest("hex");
+  return `${payload}.${sig}`;
+}
+
+/** Validates an HMAC delivery estimate token against authoritative server coordinates. */
+export function verifyDeliveryQuote(
+  token: unknown,
+  coords: {
+    restaurantLat: number;
+    restaurantLng: number;
+    customerLat: number;
+    customerLng: number;
+  }
+): VerifiedDeliveryQuote | null {
+  if (typeof token !== "string" || !token.includes(".")) return null;
+  try {
+    const [payload, sig] = token.split(".", 2);
+    if (!payload || !sig) return null;
+    const expectedSig = createHmac("sha256", getOrderAccessSecret())
+      .update(`delivery-quote:${payload}`)
+      .digest("hex");
+    if (!safeEqualStrings(sig, expectedSig)) return null;
+
+    const parsed = JSON.parse(
+      Buffer.from(payload, "base64url").toString("utf8")
+    ) as {
+      rlat?: string;
+      rlng?: string;
+      clat?: string;
+      clng?: string;
+      fee?: number;
+      km?: number;
+      eta?: number;
+      exp?: number;
+    };
+    if (
+      typeof parsed.exp !== "number" ||
+      parsed.exp < Date.now() ||
+      parsed.rlat !== coords.restaurantLat.toFixed(4) ||
+      parsed.rlng !== coords.restaurantLng.toFixed(4) ||
+      parsed.clat !== coords.customerLat.toFixed(4) ||
+      parsed.clng !== coords.customerLng.toFixed(4) ||
+      typeof parsed.fee !== "number" ||
+      !Number.isFinite(parsed.fee) ||
+      parsed.fee <= 0 ||
+      parsed.fee > 5000 ||
+      typeof parsed.km !== "number" ||
+      !Number.isFinite(parsed.km) ||
+      parsed.km < 0 ||
+      typeof parsed.eta !== "number" ||
+      !Number.isFinite(parsed.eta) ||
+      parsed.eta < 1
+    ) {
+      return null;
+    }
+    return {
+      deliveryFee: parsed.fee,
+      distanceKm: parsed.km,
+      rideEtaMins: parsed.eta,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function setOrderAccessCookie(orderId: string): Promise<void> {
   const store = await cookies();
   store.set(cookieName(orderId), orderAccessToken(orderId), {
@@ -45,12 +153,22 @@ export function hasOrderAccess(req: NextRequest, orderId: string): boolean {
   try {
     const provided = req.cookies.get(cookieName(orderId))?.value ?? "";
     const expected = orderAccessToken(orderId);
-    const providedBytes = Buffer.from(provided);
-    const expectedBytes = Buffer.from(expected);
-    return (
-      providedBytes.length === expectedBytes.length &&
-      timingSafeEqual(providedBytes, expectedBytes)
-    );
+    return safeEqualStrings(provided, expected);
+  } catch {
+    return false;
+  }
+}
+
+export async function isOrderCustomerOwner(
+  orderCustomerId: string | null | undefined
+): Promise<boolean> {
+  if (!orderCustomerId) return false;
+  try {
+    const supabase = await createServerSupabase();
+    if (!supabase) return false;
+    const { data, error } = await supabase.auth.getUser();
+    if (error || !data.user) return false;
+    return data.user.id === orderCustomerId;
   } catch {
     return false;
   }
@@ -87,6 +205,12 @@ export async function isRestaurantOwner(restaurantId: string): Promise<boolean> 
 
 export function isSameOriginMutation(req: NextRequest): boolean {
   const origin = req.headers.get("origin");
-  return !origin || origin === req.nextUrl.origin;
+  if (!origin) return true;
+  if (origin === req.nextUrl.origin) return true;
+  const host = req.headers.get("x-forwarded-host") ?? req.headers.get("host");
+  const proto =
+    req.headers.get("x-forwarded-proto") ??
+    req.nextUrl.protocol.replace(":", "");
+  return Boolean(host && origin === `${proto}://${host}`);
 }
 

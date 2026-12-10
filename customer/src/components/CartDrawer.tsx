@@ -1,12 +1,16 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
+import { usePathname } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   AlertCircle,
   ArrowRight,
   Banknote,
+  CheckCircle2,
   ChevronRight,
+  Clock,
+  Lock,
   MapPin,
   Minus,
   Phone,
@@ -35,14 +39,18 @@ import {
   SPEED_UP_MENU_ITEM_ID,
   sideOptionToMenuItem,
 } from "@/lib/snack-builder-data";
+import { useGoogleAuth } from "@/lib/supabase/netbite-hooks";
 import type { CartLine } from "@/components/RestaurantGrid";
 import { DietBadge } from "@/components/DietBadge";
+import { SupabaseAuthCard } from "@/components/SupabaseAuthCard";
 
 export interface CheckoutCustomerDetails {
   name: string;
   phone: string;
   deliveryAddress: string;
   paymentMethod: "upi_delivery" | "cod";
+  prepMode: "instant" | "standard";
+  prepMins: number;
 }
 
 interface CartDrawerProps {
@@ -66,10 +74,18 @@ export function CartDrawer({
   onClear,
   onPlaceOrder,
 }: CartDrawerProps) {
-  const [customerName, setCustomerName] = useState("");
-  const [customerPhone, setCustomerPhone] = useState("");
-  const [deliveryAddress, setDeliveryAddress] = useState("");
-  const [addressTouched, setAddressTouched] = useState(false);
+  const pathname = usePathname();
+  const { user, loading: authLoading } = useGoogleAuth();
+  const [customerNameDraft, setCustomerName] = useState<string | null>(null);
+  const [customerPhoneDraft, setCustomerPhone] = useState<string | null>(null);
+  const [deliveryAddressDraft, setDeliveryAddress] = useState<string | null>(null);
+  const customerName = customerNameDraft ?? user?.name ?? "";
+  const customerPhone = customerPhoneDraft ?? user?.phone ?? "";
+  const deliveryAddress =
+    deliveryAddressDraft ??
+    (selectedZone.isDetected
+      ? ""
+      : `${selectedZone.landmark}, ${selectedZone.label}, Chennai`);
   const [paymentMethod, setPaymentMethod] = useState<"upi_delivery" | "cod">(
     "upi_delivery"
   );
@@ -86,17 +102,11 @@ export function CartDrawer({
   const carouselRef = useRef<HTMLDivElement | null>(null);
   const headerBagRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    if (!addressTouched) {
-      setDeliveryAddress(
-        selectedZone.isDetected
-          ? ""
-          : `${selectedZone.landmark}, ${selectedZone.label}, Chennai`
-      );
-    }
-  }, [selectedZone, addressTouched]);
-
   const restaurant = cartLines[0]?.restaurant ?? BONDABITES_KITCHEN;
+  const kitchenPrepMins = Math.max(
+    10,
+    restaurant.prep_mins && restaurant.prep_mins > 0 ? restaurant.prep_mins : 15
+  );
   const itemTotal = cartLines.reduce(
     (sum, l) => sum + l.item.offline_price * l.quantity,
     0
@@ -163,6 +173,11 @@ export function CartDrawer({
     e.preventDefault();
     if (cartLines.length === 0 || submitting) return;
 
+    if (!user) {
+      setErrorMsg("Please sign in or create an account before placing an order.");
+      return;
+    }
+
     const cleanName = customerName.trim();
     const normalizedIndian = extractIndianTenDigits(customerPhone);
     const cleanAddr = deliveryAddress.trim();
@@ -192,6 +207,8 @@ export function CartDrawer({
         phone: `+91 ${normalizedIndian}`,
         deliveryAddress: cleanAddr,
         paymentMethod,
+        prepMode: "standard",
+        prepMins: kitchenPrepMins,
       });
     } catch (err) {
       setErrorMsg(
@@ -261,11 +278,7 @@ export function CartDrawer({
             </div>
 
             {/* Body */}
-            <form
-              id="netbite-checkout-form"
-              onSubmit={handleCheckoutSubmit}
-              className="flex-1 space-y-4 overflow-y-auto p-5"
-            >
+            <div className="flex-1 space-y-4 overflow-y-auto p-5">
               {cartLines.length === 0 ? (
                 <div className="flex h-64 flex-col items-center justify-center rounded-3xl border border-dashed border-[#262626] bg-[#161616] p-6 text-center">
                   <ShoppingBag className="h-8 w-8 text-[#A1A1AA]" />
@@ -294,12 +307,18 @@ export function CartDrawer({
                             />
                           )}
                           <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
-                              <DietBadge isVeg={item.is_veg} size="xs" />
-                              <p className="truncate text-sm font-bold text-white">
+                            <div className="flex items-start gap-1.5">
+                              <DietBadge isVeg={item.is_veg} size="xs" className="mt-1 shrink-0" />
+                              <p className="text-sm font-bold leading-snug text-white">
                                 {item.name}
                               </p>
                             </div>
+                            {item.description &&
+                              item.description !== "Exact offline counter price" && (
+                                <p className="mt-0.5 text-[11px] leading-snug text-[#A1A1AA]">
+                                  {item.description}
+                                </p>
+                              )}
                             <p className="font-mono text-xs text-[#A1A1AA]">
                               {item.offline_price === 0
                                 ? "Free add-on"
@@ -438,7 +457,7 @@ export function CartDrawer({
                             Make it faster
                           </p>
                           <p className="text-[11px] text-[#A1A1AA]">
-                            Jump the kadai queue (~2 min faster)
+                            Priority lane in the kitchen (~2 min faster dispatch)
                           </p>
                         </div>
                       </div>
@@ -456,81 +475,144 @@ export function CartDrawer({
                     </div>
                   )}
 
-                  {/* Delivery Details for Live Kitchen Dispatch */}
-                  <div className="space-y-2.5 rounded-2xl border border-[#262626] bg-[#161616] p-4">
-                    <span className="block font-mono text-[11px] font-bold uppercase tracking-wider text-white">
-                      Drop Details (Sent Live to Kitchen)
-                    </span>
-                    <div className="relative">
-                      <User className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#A1A1AA]" />
-                      <input
-                        type="text"
-                        required
-                        value={customerName}
-                        onChange={(e) => setCustomerName(e.target.value)}
-                        placeholder="Your name (e.g. Aarav S)"
-                        className="w-full rounded-xl border border-[#262626] bg-[#0D0D0D] py-2 pl-9 pr-3 text-xs text-white placeholder:text-[#A1A1AA]/60 outline-none focus:border-[#B8FF3B]"
-                      />
+                  {/* Honest Real-Time Kitchen Operations Estimate */}
+                  <div className="space-y-1.5 rounded-2xl border border-[#262626] bg-[#161616] p-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-white">
+                        Live Kitchen Operations
+                      </span>
+                      <span className="inline-flex items-center gap-1 rounded-full border border-[#B8FF3B]/35 bg-[#B8FF3B]/10 px-2.5 py-0.5 font-mono text-[10px] font-bold text-[#B8FF3B]">
+                        <Clock className="h-3 w-3" />
+                        Est. ~{kitchenPrepMins} mins
+                      </span>
                     </div>
-                    <div className="relative">
-                      <Phone className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#A1A1AA]" />
-                      <input
-                        type="tel"
-                        required
-                        value={customerPhone}
-                        onChange={(e) => setCustomerPhone(e.target.value)}
-                        placeholder="Phone / WhatsApp (+91 98XXX XXXXX)"
-                        className="w-full rounded-xl border border-[#262626] bg-[#0D0D0D] py-2 pl-9 pr-3 text-xs text-white placeholder:text-[#A1A1AA]/60 outline-none focus:border-[#B8FF3B]"
-                      />
-                    </div>
-                    <div className="relative">
-                      <MapPin className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-[#B8FF3B]" />
-                      <textarea
-                        rows={2}
-                        required
-                        value={deliveryAddress}
-                        onChange={(e) => {
-                          setAddressTouched(true);
-                          setDeliveryAddress(e.target.value);
-                        }}
-                        placeholder={`Flat / Hostel / PG & Street (${selectedZone.label}, Chennai)`}
-                        className="w-full rounded-xl border border-[#262626] bg-[#0D0D0D] py-2 pl-9 pr-3 text-xs text-white placeholder:text-[#A1A1AA]/60 outline-none focus:border-[#B8FF3B]"
-                      />
-                    </div>
+                    <p className="text-[11px] leading-relaxed text-[#A1A1AA]">
+                      Kitchen receives your order live, sets real cooking time (~{kitchenPrepMins} mins), and updates each stage (Accepted → Preparing → Ready) in real time.
+                    </p>
                   </div>
 
-                  {/* Pay Directly on Delivery */}
-                  <div className="space-y-2 rounded-2xl border border-[#262626] bg-[#161616] p-4">
-                    <span className="block font-mono text-[11px] font-bold uppercase tracking-wider text-white">
-                      Payment Mode (Zero Surcharge)
-                    </span>
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setPaymentMethod("upi_delivery")}
-                        className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-left text-xs font-semibold transition ${
-                          paymentMethod === "upi_delivery"
-                            ? "border-[#B8FF3B] bg-[#B8FF3B]/15 text-[#B8FF3B]"
-                            : "border-[#262626] bg-[#0D0D0D] text-[#A1A1AA] hover:text-white"
-                        }`}
-                      >
-                        <QrCode className="h-4 w-4 shrink-0" />
-                        <span>UPI QR on Delivery</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPaymentMethod("cod")}
-                        className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-left text-xs font-semibold transition ${
-                          paymentMethod === "cod"
-                            ? "border-[#B8FF3B] bg-[#B8FF3B]/15 text-[#B8FF3B]"
-                            : "border-[#262626] bg-[#0D0D0D] text-[#A1A1AA] hover:text-white"
-                        }`}
-                      >
-                        <Banknote className="h-4 w-4 shrink-0" />
-                        <span>Cash on Delivery</span>
-                      </button>
+                  {/* Step 1: Mandatory Account Gate before Payment & Order Placement */}
+                  {authLoading ? (
+                    <div className="rounded-2xl border border-[#262626] bg-[#161616] p-4 text-xs text-[#A1A1AA]">
+                      Checking your NetBite account…
                     </div>
-                  </div>
+                  ) : !user ? (
+                    <div className="space-y-3 rounded-2xl border-2 border-[#B8FF3B]/60 bg-[#161616] p-4">
+                      <div>
+                        <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-bold uppercase tracking-wider text-[#B8FF3B]">
+                          <Lock className="h-3.5 w-3.5" />
+                          Create Account or Sign In Required
+                        </span>
+                        <p className="mt-1 text-xs text-[#A1A1AA]">
+                          Sign in with Google or create your instant account below to unlock Payment Options &amp; place this order. Your session stays active after checkout!
+                        </p>
+                      </div>
+                      <SupabaseAuthCard
+                        defaultTab="password"
+                        defaultMode="signup"
+                        redirectPath={`${pathname || "/"}?open_cart=1`}
+                        onAuthenticated={() => setErrorMsg(null)}
+                      />
+                    </div>
+                  ) : (
+                    <form
+                      id="netbite-checkout-form"
+                      onSubmit={handleCheckoutSubmit}
+                      className="space-y-4"
+                    >
+                      <div className="flex items-center justify-between gap-2 rounded-2xl border border-[#B8FF3B]/40 bg-[#B8FF3B]/10 px-3.5 py-2.5 text-xs">
+                        <div className="flex min-w-0 items-center gap-2 text-[#B8FF3B]">
+                          <CheckCircle2 className="h-4 w-4 shrink-0" />
+                          <span className="truncate font-semibold">
+                            Signed in as {user.name ?? user.email ?? user.phone}
+                          </span>
+                        </div>
+                        <span className="shrink-0 font-mono text-[10px] text-[#A1A1AA]">
+                          Active
+                        </span>
+                      </div>
+
+                      {/* Delivery Details for Live Kitchen Dispatch */}
+                      <div className="space-y-2.5 rounded-2xl border border-[#262626] bg-[#161616] p-4">
+                        <span className="block font-mono text-[11px] font-bold uppercase tracking-wider text-white">
+                          Drop Details (Sent Live to Kitchen)
+                        </span>
+                        <div className="relative">
+                          <User className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#A1A1AA]" />
+                          <input
+                            type="text"
+                            required
+                            value={customerName}
+                            onChange={(e) => setCustomerName(e.target.value)}
+                            placeholder="Your name (e.g. Aarav S)"
+                            className="w-full rounded-xl border border-[#262626] bg-[#0D0D0D] py-2 pl-9 pr-3 text-xs text-white placeholder:text-[#A1A1AA]/60 outline-none focus:border-[#B8FF3B]"
+                          />
+                        </div>
+                        <div className="relative">
+                          <Phone className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#A1A1AA]" />
+                          <input
+                            type="tel"
+                            required
+                            value={customerPhone}
+                            onChange={(e) => setCustomerPhone(e.target.value)}
+                            placeholder="Phone / WhatsApp (+91 98XXX XXXXX)"
+                            className="w-full rounded-xl border border-[#262626] bg-[#0D0D0D] py-2 pl-9 pr-3 text-xs text-white placeholder:text-[#A1A1AA]/60 outline-none focus:border-[#B8FF3B]"
+                          />
+                        </div>
+                        <div className="relative">
+                          <MapPin className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-[#B8FF3B]" />
+                          <textarea
+                            rows={2}
+                            required
+                            value={deliveryAddress}
+                            onChange={(e) => {
+                              setDeliveryAddress(e.target.value);
+                            }}
+                            placeholder={`Flat / Hostel / PG & Street (${selectedZone.label}, Chennai)`}
+                            className="w-full rounded-xl border border-[#262626] bg-[#0D0D0D] py-2 pl-9 pr-3 text-xs text-white placeholder:text-[#A1A1AA]/60 outline-none focus:border-[#B8FF3B]"
+                          />
+                        </div>
+                      </div>
+
+                      {/* Pay Directly on Delivery */}
+                      <div className="space-y-2 rounded-2xl border border-[#262626] bg-[#161616] p-4">
+                        <span className="block font-mono text-[11px] font-bold uppercase tracking-wider text-white">
+                          Payment Mode (Zero Surcharge)
+                        </span>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setPaymentMethod("upi_delivery")}
+                            className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-left text-xs font-semibold transition ${
+                              paymentMethod === "upi_delivery"
+                                ? "border-[#B8FF3B] bg-[#B8FF3B]/15 text-[#B8FF3B]"
+                                : "border-[#262626] bg-[#0D0D0D] text-[#A1A1AA] hover:text-white"
+                            }`}
+                          >
+                            <QrCode className="h-4 w-4 shrink-0" />
+                            <span>UPI QR on Delivery</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPaymentMethod("cod")}
+                            className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-left text-xs font-semibold transition ${
+                              paymentMethod === "cod"
+                                ? "border-[#B8FF3B] bg-[#B8FF3B]/15 text-[#B8FF3B]"
+                                : "border-[#262626] bg-[#0D0D0D] text-[#A1A1AA] hover:text-white"
+                            }`}
+                          >
+                            <Banknote className="h-4 w-4 shrink-0" />
+                            <span>Cash on Delivery</span>
+                          </button>
+                        </div>
+                        <p className="font-mono text-[10px] text-[#A1A1AA]">
+                          {paymentMethod === "cod"
+                            ? "Bill remains UNPAID until you hand over cash to the rider on delivery."
+                            : "Scan the kitchen's UPI QR code when the rider reaches your door."}
+                        </p>
+                      </div>
+                    </form>
+                  )}
 
                   {/* Transparent Itemized Receipt */}
                   <div className="rounded-2xl border border-[#262626] bg-[#161616] p-4">
@@ -587,7 +669,7 @@ export function CartDrawer({
                   )}
                 </>
               )}
-            </form>
+            </div>
 
             {/* Footer CTA */}
             {cartLines.length > 0 && (
@@ -600,17 +682,24 @@ export function CartDrawer({
                     You save ₹{saved}
                   </span>
                 </div>
-                <button
-                  type="submit"
-                  form="netbite-checkout-form"
-                  disabled={submitting}
-                  className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#B8FF3B] py-3.5 text-sm font-bold text-[#0D0D0D] shadow-[0_0_24px_rgba(184,255,59,0.28)] transition hover:brightness-105 active:scale-[0.98] disabled:opacity-60"
-                >
-                  {submitting
-                    ? "Sending to Restaurant Kitchen…"
-                    : `${paymentMethod === "cod" ? "Confirm COD Order" : "Confirm UPI Order"} · ₹${grandTotal}`}
-                  <ArrowRight className="h-4 w-4" />
-                </button>
+                {user ? (
+                  <button
+                    type="submit"
+                    form="netbite-checkout-form"
+                    disabled={submitting}
+                    className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#B8FF3B] py-3.5 text-sm font-bold text-[#0D0D0D] shadow-[0_0_24px_rgba(184,255,59,0.28)] transition hover:brightness-105 active:scale-[0.98] disabled:opacity-60"
+                  >
+                    {submitting
+                      ? "Sending to Restaurant Kitchen…"
+                      : `${paymentMethod === "cod" ? "Confirm COD Order" : "Confirm UPI Order"} · ₹${grandTotal}`}
+                    <ArrowRight className="h-4 w-4" />
+                  </button>
+                ) : (
+                  <div className="flex w-full items-center justify-center gap-2 rounded-2xl border border-[#262626] bg-[#0D0D0D] py-3.5 text-xs font-bold text-[#A1A1AA]">
+                    <Lock className="h-3.5 w-3.5 text-[#B8FF3B]" />
+                    <span>Sign in or create an account above to place order</span>
+                  </div>
+                )}
               </div>
             )}
           </motion.aside>

@@ -6,6 +6,7 @@ import { Leaf, Minus, Plus, Search, Star, Tag, X } from "lucide-react";
 import { PriceCompare } from "@/components/price-compare";
 import { Badge, Button } from "@/components/ui";
 import type { MenuItem, Restaurant } from "@/lib/types";
+import { isSameCartRestaurant } from "@/lib/snack-builder-data";
 import { useCart } from "@/store/cart";
 import { formatINR } from "@/lib/utils";
 
@@ -384,7 +385,7 @@ export function RestaurantClient({ id }: { id: string }) {
               <p className="text-sm font-semibold">
                 {cartCount} item{cartCount > 1 ? "s" : ""} · {formatINR(cartTotal)}
               </p>
-              {cart.restaurantId !== restaurant.id && cart.restaurantName && (
+              {!isSameCartRestaurant(cart.restaurantId, restaurant.id) && cart.restaurantName && (
                 <p className="truncate text-[11px] text-emerald-100">
                   In cart from {cart.restaurantName}
                 </p>
