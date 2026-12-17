@@ -113,7 +113,7 @@ export async function getAdminAuthStatus(): Promise<{
     if (supabase) {
       const { data } = await supabase.auth.getUser();
       userEmail = data.user?.email?.toLowerCase() ?? null;
-      if (userEmail && allowedEmails.includes(userEmail)) {
+      if (data.user?.email_confirmed_at && userEmail && allowedEmails.includes(userEmail)) {
         return {
           authorized: true,
           configured,

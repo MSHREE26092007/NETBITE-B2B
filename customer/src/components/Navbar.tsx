@@ -52,6 +52,7 @@ export function Navbar({
 
   async function handleAccountButton() {
     if (user) {
+      if (!window.confirm("Sign out of NetBite?")) return;
       await signOut();
       return;
     }
@@ -156,7 +157,7 @@ export function Navbar({
               type="button"
               onClick={handleAccountButton}
               title={
-                isSupabaseConnected
+                user ? "Sign out" : isSupabaseConnected
                   ? "Sign in with Google, Mobile OTP or Email"
                   : "Sign in"
               }
