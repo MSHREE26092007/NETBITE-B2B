@@ -336,7 +336,7 @@ export function CartDrawer({
                   </div>
 
                   {/* Horizontal Swipe Cards: Add a side? */}
-                  {onAddSide && (
+                  {onAddSide && restaurant.id === BONDABITES_KITCHEN.id && (
                     <div className="space-y-2.5 rounded-2xl border border-[#262626] bg-[#161616] p-3.5">
                       <div className="flex items-center justify-between">
                         <div>
@@ -421,7 +421,7 @@ export function CartDrawer({
                   )}
 
                   {/* Make it faster (+₹10) Toggle Card */}
-                  {onAddSide && (
+                  {onAddSide && restaurant.id === BONDABITES_KITCHEN.id && (
                     <div
                       className={`flex items-center justify-between gap-3 rounded-2xl border p-3.5 transition ${
                         speedUpActive

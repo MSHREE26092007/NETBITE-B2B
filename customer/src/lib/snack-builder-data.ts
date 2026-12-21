@@ -1364,7 +1364,7 @@ export const SPEED_UP_MENU_ITEM_ID = "bb-priority-speed-up";
 
 export const SPEED_UP_MENU_ITEM: NetBiteMenuItem = {
   id: SPEED_UP_MENU_ITEM_ID,
-  restaurant_id: "nb-bondabites-kitchen",
+  restaurant_id: "b0bda000-1111-4000-8000-000000000001",
   name: "Make it faster (Priority Kadai Queue)",
   description: "Jump the queue and get it ~2 minutes faster",
   offline_price: 10,
@@ -1375,7 +1375,7 @@ export const SPEED_UP_MENU_ITEM: NetBiteMenuItem = {
 
 export function sideOptionToMenuItem(
   side: SnackSideOption,
-  restaurantId = "nb-bondabites-kitchen"
+  restaurantId = "b0bda000-1111-4000-8000-000000000001"
 ): NetBiteMenuItem {
   return {
     id: side.id,
@@ -1390,7 +1390,7 @@ export function sideOptionToMenuItem(
 }
 
 export const BONDABITES_KITCHEN: NetBiteRestaurant = {
-  id: "nb-bondabites-kitchen",
+  id: "b0bda000-1111-4000-8000-000000000001",
   name: "NetBite Live Kitchen · All-Day Leaf",
   category: "South Indian Tiffin",
   cuisines: ["Breakfast", "Meals", "Lunch Biryani", "Dinner Tawa", "Snacks", "Non-Veg"],
@@ -1408,7 +1408,7 @@ export const BONDABITES_KITCHEN: NetBiteRestaurant = {
   commission_rate: 0,
   items: [
     ...ALL_MENU_SIDES.map((s) =>
-      sideOptionToMenuItem(s, "nb-bondabites-kitchen")
+      sideOptionToMenuItem(s, "b0bda000-1111-4000-8000-000000000001")
     ),
     SPEED_UP_MENU_ITEM,
   ],

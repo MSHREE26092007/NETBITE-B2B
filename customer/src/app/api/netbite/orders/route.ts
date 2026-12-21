@@ -1,9 +1,14 @@
+import { configuredDish, kitchenLocation } from "@/lib/kitchen-checkout";
 import { NextRequest, NextResponse } from "next/server";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { createServerSupabase } from "@/lib/supabase/server";
 import { setOrderAccessCookie, isSameOriginMutation } from "@/lib/order-access";
 import { normalizeIndianPhone } from "@/lib/phone";
-import { calcCourierFee, calcZoneDistanceKm, NETBITE_FLAT_PLATFORM_FEE } from "@/lib/netbite-data";
+import {
+  calcCourierFee,
+  calcZoneDistanceKm,
+  NETBITE_FLAT_PLATFORM_FEE,
+} from "@/lib/netbite-data";
 
 type RequestedItem = {
   menu_item_id?: string;
@@ -13,10 +18,13 @@ type RequestedItem = {
 export async function POST(req: NextRequest) {
   try {
     if (!isSameOriginMutation(req)) {
-      return NextResponse.json({ error: "Cross-origin request rejected" }, { status: 403 });
+      return NextResponse.json(
+        { error: "Cross-origin request rejected" },
+        { status: 403 },
+      );
     }
 
-    const body = await req.json() as {
+    const body = (await req.json()) as {
       restaurant_id?: string;
       customer_name?: string;
       customer_phone?: string;
@@ -45,18 +53,28 @@ export async function POST(req: NextRequest) {
       Math.abs(body.customer_lng!) > 180 ||
       (body.payment_method !== "upi_delivery" && body.payment_method !== "cod")
     ) {
-      return NextResponse.json({ error: "Invalid order details" }, { status: 400 });
+      return NextResponse.json(
+        { error: "Invalid order details" },
+        { status: 400 },
+      );
     }
 
     const service = createServiceClient();
     const { data: restaurant, error: restaurantError } = await service
       .from("restaurants")
-      .select("id, name, is_open, lat, lng")
+      .select("*")
       .eq("id", body.restaurant_id)
       .maybeSingle();
     if (restaurantError) throw restaurantError;
-    if (!restaurant || !restaurant.is_open) {
-      return NextResponse.json({ error: "Restaurant is unavailable" }, { status: 404 });
+    if (
+      !restaurant ||
+      !restaurant.is_open ||
+      restaurant.is_verified === false
+    ) {
+      return NextResponse.json(
+        { error: "Restaurant is unavailable" },
+        { status: 404 },
+      );
     }
 
     const requestedIds = body.items.map((item) => item.menu_item_id);
@@ -66,20 +84,50 @@ export async function POST(req: NextRequest) {
         (item) =>
           !Number.isInteger(item.quantity) ||
           item.quantity! < 1 ||
-          item.quantity! > 20
+          item.quantity! > 20,
       )
     ) {
-      return NextResponse.json({ error: "Invalid order items" }, { status: 400 });
+      return NextResponse.json(
+        { error: "Invalid order items" },
+        { status: 400 },
+      );
     }
-    const { data: menuItems, error: menuError } = await service
-      .from("menu_items")
-      .select("id, restaurant_id, name, offline_price, is_veg, is_available")
-      .eq("restaurant_id", body.restaurant_id)
-      .in("id", requestedIds as string[]);
+    const ids = (requestedIds as string[]).filter(
+      (id) => !configuredDish(restaurant.id, id),
+    );
+    if (
+      ids.some(
+        (id) => !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id),
+      ) ||
+      (!ids.length &&
+        !requestedIds.some((id) => configuredDish(restaurant.id, id!)?.main))
+    ) {
+      return NextResponse.json(
+        { error: "Choose an available main dish." },
+        { status: 409 },
+      );
+    }
+    const { data: menuItems, error: menuError } = ids.length
+      ? await service
+          .from("menu_items")
+          .select(
+            "id, restaurant_id, name, offline_price, is_veg, is_available",
+          )
+          .eq("restaurant_id", body.restaurant_id)
+          .in("id", ids)
+      : { data: [], error: null };
     if (menuError) throw menuError;
-
     const menuById = new Map((menuItems ?? []).map((item) => [item.id, item]));
     const pricedItems = body.items.map((item) => {
+      const dish = configuredDish(restaurant.id, item.menu_item_id!);
+      if (dish)
+        return {
+          menu_item_id: item.menu_item_id!,
+          name: dish.name,
+          offline_price: dish.offline_price,
+          quantity: item.quantity!,
+          is_veg: dish.is_veg,
+        };
       const menuItem = menuById.get(item.menu_item_id!);
       if (!menuItem || !menuItem.is_available) return null;
       return {
@@ -91,16 +139,25 @@ export async function POST(req: NextRequest) {
       };
     });
     if (pricedItems.some((item) => item === null)) {
-      return NextResponse.json({ error: "A menu item is unavailable" }, { status: 409 });
+      return NextResponse.json(
+        { error: "A menu item is unavailable" },
+        { status: 409 },
+      );
     }
 
-    const items = pricedItems.filter((item): item is NonNullable<typeof item> => item !== null);
-    const foodTotal = items.reduce((total, item) => total + item.offline_price * item.quantity, 0);
+    const items = pricedItems.filter(
+      (item): item is NonNullable<typeof item> => item !== null,
+    );
+    const foodTotal = items.reduce(
+      (total, item) => total + item.offline_price * item.quantity,
+      0,
+    );
+    const location = kitchenLocation(restaurant);
     const distance = calcZoneDistanceKm(
-      restaurant.lat,
-      restaurant.lng,
+      location.lat,
+      location.lng,
       body.customer_lat!,
-      body.customer_lng!
+      body.customer_lng!,
     );
     const deliveryFee = calcCourierFee(distance);
     const grandTotal = foodTotal + NETBITE_FLAT_PLATFORM_FEE + deliveryFee;
@@ -109,8 +166,15 @@ export async function POST(req: NextRequest) {
     const { data: authData } = serverSupabase
       ? await serverSupabase.auth.getUser()
       : { data: { user: null } };
-    let customerId: string | null = null;
-    if (authData.user) {
+    // Probe column support before writing. Never retry a possibly committed order.
+    const probe = await service
+      .from("orders")
+      .select("order_status,delivery_fee,item_total,payment_method")
+      .limit(0);
+    if (probe.error && probe.error.code !== "42703") throw probe.error;
+    const legacy = Boolean(probe.error);
+    let customerId: string | null = authData.user?.id ?? null;
+    if (!legacy && authData.user) {
       const { data: profile, error: profileError } = await service
         .from("users")
         .select("id")
@@ -119,21 +183,24 @@ export async function POST(req: NextRequest) {
       if (profile) {
         customerId = profile.id;
       } else if (!profileError) {
-        const { data: createdProfile, error: profileCreateError } = await service
-          .from("users")
-          .upsert(
-            {
-              id: authData.user.id,
-              auth_id: authData.user.id,
-              name: String(authData.user.user_metadata?.full_name ?? body.customer_name).slice(0, 80),
-              phone,
-              role: "customer",
-              saved_addresses: [],
-            },
-            { onConflict: "id" }
-          )
-          .select("id")
-          .single();
+        const { data: createdProfile, error: profileCreateError } =
+          await service
+            .from("users")
+            .upsert(
+              {
+                id: authData.user.id,
+                auth_id: authData.user.id,
+                name: String(
+                  authData.user.user_metadata?.full_name ?? body.customer_name,
+                ).slice(0, 80),
+                phone,
+                role: "customer",
+                saved_addresses: [],
+              },
+              { onConflict: "id" },
+            )
+            .select("id")
+            .single();
         if (profileCreateError) throw profileCreateError;
         customerId = createdProfile.id;
       } else {
@@ -149,28 +216,44 @@ export async function POST(req: NextRequest) {
         customer_name: body.customer_name.trim(),
         customer_phone: phone,
         delivery_address: body.delivery_address.trim(),
-        items,
+        items: legacy
+          ? items.map((item, index) => ({
+              ...item,
+              payment_method: body.payment_method,
+              delivery_fee: deliveryFee,
+              name: index
+                ? item.name
+                : item.name +
+                  (body.payment_method === "cod"
+                    ? " [Cash on delivery]"
+                    : " [UPI on delivery]"),
+            }))
+          : items,
         food_total: foodTotal,
-        item_total: foodTotal,
-        gst_amount: 0,
-        delivery_fee: deliveryFee,
         platform_fee: NETBITE_FLAT_PLATFORM_FEE,
         grand_total: grandTotal,
         status: "new",
-        order_status: "ORDER_PLACED",
-        payment_status: "pending",
-        drop_address: {
-          line1: body.delivery_address.trim(),
-          area: "",
-          city: "Chennai",
-          lat: body.customer_lat,
-          lng: body.customer_lng,
-        },
-        customer_lat: body.customer_lat,
-        customer_lng: body.customer_lng,
-        payment_method: body.payment_method,
+        ...(!legacy && {
+          item_total: foodTotal,
+          gst_amount: 0,
+          delivery_fee: deliveryFee,
+          order_status: "ORDER_PLACED",
+          payment_status: "pending",
+          drop_address: {
+            line1: body.delivery_address.trim(),
+            area: "",
+            city: "Chennai",
+            lat: body.customer_lat,
+            lng: body.customer_lng,
+          },
+          customer_lat: body.customer_lat,
+          customer_lng: body.customer_lng,
+          payment_method: body.payment_method,
+        }),
       })
-      .select("id, restaurant_id, customer_name, customer_phone, delivery_address, items, food_total, platform_fee, grand_total, status, created_at")
+      .select(
+        "id, restaurant_id, customer_name, customer_phone, delivery_address, items, food_total, platform_fee, grand_total, status, created_at",
+      )
       .single();
     if (insertError) throw insertError;
 
@@ -178,6 +261,9 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ order: savedOrder });
   } catch (error) {
     console.error("[netbite/orders] failed to create order:", error);
-    return NextResponse.json({ error: "Could not create order" }, { status: 500 });
+    return NextResponse.json(
+      { error: "Could not create order" },
+      { status: 500 },
+    );
   }
 }

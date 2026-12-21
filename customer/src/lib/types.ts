@@ -4,6 +4,7 @@ export type OrderStatus =
   | "ORDER_PLACED"
   | "RESTAURANT_ACCEPTED"
   | "PREPARING"
+  | "READY_FOR_PICKUP"
   | "RIDER_ASSIGNED"
   | "PICKED_UP"
   | "DELIVERED"

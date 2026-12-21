@@ -1,8 +1,8 @@
 "use client";
+import { kitchenLocation } from "../kitchen-checkout";
 
 import { useCallback, useEffect, useState } from "react";
 import {
-  CHENNAI_ZONES,
   type NetBiteCategory,
   type NetBiteMenuItem,
   type NetBiteOrder,
@@ -55,10 +55,7 @@ function mapDbRestaurantToStorefront(
   r: DbRestaurant,
   items: DbMenuItem[]
 ): NetBiteRestaurant {
-  const zoneMatch =
-    CHENNAI_ZONES.find(
-      (z) => z.label.toLowerCase() === r.area.toLowerCase()
-    ) ?? CHENNAI_ZONES[2];
+  const zoneMatch = kitchenLocation(r);
   const { category, cover } = resolveCategoryAndCover(r.cuisine);
 
   return {

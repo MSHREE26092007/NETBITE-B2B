@@ -14,7 +14,7 @@ export async function GET(
   try {
     const { data, error } = await createServiceClient()
       .from("orders")
-      .select("id, status, order_status")
+      .select("id, status")
       .eq("id", id)
       .maybeSingle();
     if (error) throw error;
