@@ -67,7 +67,7 @@ export function RestaurantClient({ id }: { id: string }) {
   }
 
   function add(item: MenuItem) {
-    if (!restaurant) return;
+    if (!restaurant?.is_open || !item.is_available) return;
     cart.setRestaurant({
       id: restaurant.id,
       name: restaurant.name,
@@ -136,7 +136,7 @@ export function RestaurantClient({ id }: { id: string }) {
           <p className="mt-2 text-sm text-slate-200">{restaurant.address}</p>
           <div className="mt-3 flex flex-wrap gap-2">
             <Badge tone={menu.length > 0 ? "emerald" : "amber"}>
-              {menu.length > 0
+              {!restaurant.is_open ? "Kitchen closed" : menu.length > 0
                 ? "Offline dine-in prices"
                 : "Menu pending upload"}
             </Badge>
@@ -332,7 +332,7 @@ export function RestaurantClient({ id }: { id: string }) {
                               className="h-20 w-24 rounded-xl object-cover ring-1 ring-slate-200"
                             />
                           )}
-                          {item.is_available ? (
+                          {item.is_available && restaurant.is_open ? (
                             qty === 0 ? (
                               <Button
                                 size="sm"
@@ -346,6 +346,7 @@ export function RestaurantClient({ id }: { id: string }) {
                                 <button
                                   type="button"
                                   className="rounded-lg p-1 hover:bg-white/10"
+                                  aria-label={`Decrease quantity of ${item.name}`}
                                   onClick={() => cart.setQty(item.id, qty - 1)}
                                 >
                                   <Minus className="h-3.5 w-3.5" />
@@ -356,6 +357,8 @@ export function RestaurantClient({ id }: { id: string }) {
                                 <button
                                   type="button"
                                   className="rounded-lg p-1 hover:bg-white/10"
+                                  aria-label={`Increase quantity of ${item.name}`}
+                                  disabled={qty >= 20}
                                   onClick={() => add(item)}
                                 >
                                   <Plus className="h-3.5 w-3.5" />

@@ -281,19 +281,10 @@ export const SnackBuilderSection = memo(function SnackBuilderSection({
     if (isCooking) return;
 
     if (!draft.isCooked) {
-      if (activeIngredientIds.length === 0 && visibleIngredients.length > 0) {
-        const firstIng = visibleIngredients[0];
-        updateActiveDraft((prev) => ({
-          ...prev,
-          ingredients: [firstIng.id],
-          hint: `${firstIng.name} added — ${activeMain.cookingButtonLabel.toLowerCase()}`,
-        }));
-      } else {
-        updateActiveDraft((prev) => ({
-          ...prev,
-          hint: activeMain.cookingButtonLabel,
-        }));
-      }
+      updateActiveDraft((prev) => ({
+        ...prev,
+        hint: activeMain.cookingButtonLabel,
+      }));
       setIsCooking(true);
       const targetMeal = activeMeal;
       window.setTimeout(() => {
@@ -329,7 +320,7 @@ export const SnackBuilderSection = memo(function SnackBuilderSection({
     const mainItem: NetBiteMenuItem = {
       id: configKey,
       restaurant_id: BONDABITES_KITCHEN.id,
-      name: `${activeMain.dishLabel} · ${sizeMeta.label}`,
+      name: `${activeMain.dishLabel} · ${sizeMeta.label}${activeIngredientIds.length ? " · " + ingLabel : ""}`,
       description: `${course.tabLabel} (${ingLabel}) · Exact Counter Price`,
       offline_price: configuredDishPrice,
       other_app_price:
@@ -909,7 +900,7 @@ export const SnackBuilderSection = memo(function SnackBuilderSection({
                   className="absolute left-1/2 top-[41%] z-10 aspect-square w-[36%] -translate-x-1/2 -translate-y-1/2 transition-transform duration-200"
                   style={{ transform: `scale(${plateScale})` }}
                 >
-                  {activeIngredientIds.length > 0 && (
+                  {(activeIngredientIds.length > 0 || isCooking || draft.isCooked) && (
                     <>
                       <motion.img
                         key={`${course.id}-${useNonVegMain ? "nv" : "veg"}-raw`}

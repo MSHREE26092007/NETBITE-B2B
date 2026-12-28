@@ -395,6 +395,7 @@ export function RestaurantGrid({
                                 <span>{getQty(bestItem.id)}</span>
                                 <button
                                   type="button"
+                                  disabled={getQty(bestItem.id) >= 20}
                                   aria-label={`Increase quantity of ${bestItem.name}`}
                                   onClick={() => onAddItem(r, bestItem)}
                                 >
@@ -577,6 +578,7 @@ export function RestaurantGrid({
                             <span>{qty}</span>
                             <button
                               type="button"
+                              disabled={qty >= 20}
                               aria-label={`Increase quantity of ${item.name}`}
                               onClick={() => onAddItem(activeRestaurant, item)}
                             >

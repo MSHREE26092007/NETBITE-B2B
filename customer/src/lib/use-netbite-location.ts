@@ -1,9 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useDeliveryZone, useSelectedZone } from "@/store/delivery-zone";
 import { detectCustomerLocation } from "@/lib/client-location";
 import {
-  CHENNAI_ZONES,
   findNearestChennaiZone,
   type ChennaiZone,
 } from "@/lib/netbite-data";
@@ -65,7 +65,8 @@ function buildZoneFromCoords(params: {
  * - Exposes explicit `detectCurrentLocation` (GPS + reverse geocode -> IP fallback) & place search
  */
 export function useNetBiteLocation() {
-  const [selectedZone, setSelectedZone] = useState<ChennaiZone>(CHENNAI_ZONES[2]); // OMR default
+  const selectedZone = useSelectedZone();
+  const setSelectedZone = useDeliveryZone(s => s.select);
   const [detecting, setDetecting] = useState(false);
   const [feedback, setFeedback] = useState<LocationFeedback | null>(null);
   const userTouchedRef = useRef(false);
@@ -105,12 +106,12 @@ export function useNetBiteLocation() {
       }
       return true;
     },
-    []
+    [setSelectedZone]
   );
 
   // Auto-detect quietly on startup ONLY if GPS permission is already granted (zero unexpected popups)
   useEffect(() => {
-    if (typeof window === "undefined" || !("permissions" in navigator)) return;
+    if (useDeliveryZone.getState().zone || typeof window === "undefined" || !("permissions" in navigator)) return;
     let cancelled = false;
 
     navigator.permissions
@@ -168,7 +169,7 @@ export function useNetBiteLocation() {
     userTouchedRef.current = true;
     setFeedback(null);
     setSelectedZone(zone);
-  }, []);
+  }, [setSelectedZone]);
 
   const selectSearchedPlace = useCallback((place: GeocodeSearchCandidate) => {
     userTouchedRef.current = true;
@@ -183,7 +184,7 @@ export function useNetBiteLocation() {
         method: "search",
       })
     );
-  }, []);
+  }, [setSelectedZone]);
 
   const searchLocations = useCallback(
     async (query: string): Promise<GeocodeSearchCandidate[]> => {

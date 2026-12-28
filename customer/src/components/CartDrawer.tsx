@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   AlertCircle,
@@ -54,6 +54,7 @@ interface CartDrawerProps {
   selectedZone: ChennaiZone;
   onSetQty: (itemId: string, qty: number) => void;
   onAddSide?: (restaurant: NetBiteRestaurant, item: NetBiteMenuItem) => void;
+  checkoutIssue?: string;
   onClear: () => void;
   onPlaceOrder: (customer: CheckoutCustomerDetails) => Promise<void>;
 }
@@ -65,13 +66,14 @@ export function CartDrawer({
   selectedZone,
   onSetQty,
   onAddSide,
+  checkoutIssue,
   onClear,
   onPlaceOrder,
 }: CartDrawerProps) {
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
-  const [deliveryAddress, setDeliveryAddress] = useState("");
-  const [addressTouched, setAddressTouched] = useState(false);
+  const [address, setAddress] = useState({ zone: selectedZone, text: "" });
+  const deliveryAddress = address.zone === selectedZone ? address.text : "";
   const [paymentMethod, setPaymentMethod] = useState<"upi_delivery" | "cod">(
     "upi_delivery"
   );
@@ -87,16 +89,6 @@ export function CartDrawer({
 
   const carouselRef = useRef<HTMLDivElement | null>(null);
   const headerBagRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!addressTouched) {
-      setDeliveryAddress(
-        selectedZone.isDetected
-          ? ""
-          : `${selectedZone.landmark}, ${selectedZone.label}, Chennai`
-      );
-    }
-  }, [selectedZone, addressTouched]);
 
   const restaurant = cartLines[0]?.restaurant ?? BONDABITES_KITCHEN;
   const itemTotal = cartLines.reduce(
@@ -163,7 +155,7 @@ export function CartDrawer({
 
   async function handleCheckoutSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (cartLines.length === 0 || submitting) return;
+    if (cartLines.length === 0 || submitting || checkoutIssue) return;
 
     const cleanName = customerName.trim();
     const normalizedIndian = extractIndianTenDigits(customerPhone);
@@ -192,7 +184,8 @@ export function CartDrawer({
       await onPlaceOrder({
         name: cleanName,
         phone: `+91 ${normalizedIndian}`,
-        deliveryAddress: cleanAddr,
+        deliveryAddress: cleanAddr.toLowerCase().includes(selectedZone.label.toLowerCase())
+          ? cleanAddr : `${cleanAddr}, ${selectedZone.label}`,
         paymentMethod,
       });
     } catch (err) {
@@ -298,7 +291,7 @@ export function CartDrawer({
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5">
                               <DietBadge isVeg={item.is_veg} size="xs" />
-                              <p className="truncate text-sm font-bold text-white">
+                              <p className="break-words text-sm font-bold text-white">
                                 {item.name}
                               </p>
                             </div>
@@ -463,13 +456,15 @@ export function CartDrawer({
                   {/* Delivery Details for Live Kitchen Dispatch */}
                   <div className="space-y-2.5 rounded-2xl border border-[#262626] bg-[#161616] p-4">
                     <span className="block font-mono text-[11px] font-bold uppercase tracking-wider text-white">
-                      Drop Details (Sent Live to Kitchen)
+                      Deliver to {selectedZone.label} · Enter your full address
                     </span>
                     <div className="relative">
                       <User className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#A1A1AA]" />
                       <input
                         type="text"
                         required
+                        autoComplete="name"
+                        maxLength={80}
                         value={customerName}
                         onChange={(e) => setCustomerName(e.target.value)}
                         placeholder="Your name (e.g. Aarav S)"
@@ -481,6 +476,7 @@ export function CartDrawer({
                       <input
                         type="tel"
                         required
+                        autoComplete="tel"
                         value={customerPhone}
                         onChange={(e) => setCustomerPhone(e.target.value)}
                         placeholder="Phone / WhatsApp (+91 98XXX XXXXX)"
@@ -493,10 +489,8 @@ export function CartDrawer({
                         rows={2}
                         required
                         value={deliveryAddress}
-                        onChange={(e) => {
-                          setAddressTouched(true);
-                          setDeliveryAddress(e.target.value);
-                        }}
+                        maxLength={Math.max(6, 498 - selectedZone.label.length)}
+                        onChange={(e) => setAddress({ zone: selectedZone, text: e.target.value })}
                         placeholder={`Flat / Hostel / PG & Street (${selectedZone.label}, Chennai)`}
                         className="w-full rounded-xl border border-[#262626] bg-[#0D0D0D] py-2 pl-9 pr-3 text-xs text-white placeholder:text-[#A1A1AA]/60 outline-none focus:border-[#B8FF3B]"
                       />
@@ -604,10 +598,11 @@ export function CartDrawer({
                     You save ₹{saved}
                   </span>
                 </div>
+                {checkoutIssue && <p role="status" className="text-sm text-amber-300">{checkoutIssue}</p>}
                 <button
                   type="submit"
                   form="netbite-checkout-form"
-                  disabled={submitting}
+                  disabled={submitting || Boolean(checkoutIssue)}
                   className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#B8FF3B] py-3.5 text-sm font-bold text-[#0D0D0D] shadow-[0_0_24px_rgba(184,255,59,0.28)] transition hover:brightness-105 active:scale-[0.98] disabled:opacity-60"
                 >
                   {submitting

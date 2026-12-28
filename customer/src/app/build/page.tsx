@@ -6,23 +6,17 @@ import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 import { CartDrawer, type CheckoutCustomerDetails } from "@/components/CartDrawer";
 import { Navbar } from "@/components/Navbar";
-import type { CartLine } from "@/components/RestaurantGrid";
 import { SnackBuilderSection } from "@/components/SnackBuilderSection";
 import { buildDeliveryOrder } from "@/lib/delivery-order";
-import {
-  type NetBiteMenuItem,
-  type NetBiteOrder,
-  type NetBiteRestaurant,
-} from "@/lib/netbite-data";
-import {
-  appendConfiguredItemsToCart,
-} from "@/lib/snack-builder-data";
-import { useCreateNetBiteOrder } from "@/lib/supabase/netbite-hooks";
+import type { NetBiteOrder } from "@/lib/netbite-data";
+import { useStorefrontCart } from "@/store/storefront-cart";
+import { useCreateNetBiteOrder, useNetBiteRestaurants } from "@/lib/supabase/netbite-hooks";
 import { useNetBiteLocation } from "@/lib/use-netbite-location";
 
 const OrderTracker2D = dynamic(() => import("@/components/OrderTracker2D").then((m) => m.OrderTracker2D));
 
 export default function BuildSnackPage() {
+  const { restaurants, loading: loadingRestaurants } = useNetBiteRestaurants();
   const { submitOrder } = useCreateNetBiteOrder();
   const {
     selectedZone,
@@ -34,46 +28,14 @@ export default function BuildSnackPage() {
     searchLocations,
   } = useNetBiteLocation();
 
-  const [cartLines, setCartLines] = useState<CartLine[]>([]);
+  const {
+    cartLines, cartCount, checkoutIssue, handleAddItem, handleAddConfiguredSnack,
+    handleSetQty, clearCart,
+  } = useStorefrontCart(restaurants, loadingRestaurants);
   const [cartOpen, setCartOpen] = useState(false);
   const [activeOrder, setActiveOrder] = useState<NetBiteOrder | null>(null);
 
   const openCart = useCallback(() => setCartOpen(true), []);
-  const cartCount = cartLines.reduce((sum, l) => sum + l.quantity, 0);
-
-  const handleAddItem = useCallback(
-    (restaurant: NetBiteRestaurant, item: NetBiteMenuItem) => {
-      setCartLines((prev) => {
-        if (prev.length > 0 && prev[0].restaurant.id !== restaurant.id) {
-          return [{ restaurant, item, quantity: 1 }];
-        }
-        const idx = prev.findIndex((l) => l.item.id === item.id);
-        if (idx >= 0) {
-          return prev.map((l, i) =>
-            i === idx ? { ...l, quantity: l.quantity + 1 } : l
-          );
-        }
-        return [...prev, { restaurant, item, quantity: 1 }];
-      });
-    },
-    []
-  );
-
-  const handleAddConfiguredSnack = useCallback(
-    (restaurant: NetBiteRestaurant, items: NetBiteMenuItem[]) => {
-      setCartLines((prev) =>
-        appendConfiguredItemsToCart(prev, restaurant, items)
-      );
-    },
-    []
-  );
-
-  const handleSetQty = useCallback((itemId: string, qty: number) => {
-    setCartLines((prev) => {
-      if (qty <= 0) return prev.filter((l) => l.item.id !== itemId);
-      return prev.map((l) => (l.item.id === itemId ? { ...l, quantity: qty } : l));
-    });
-  }, []);
 
   const handlePlaceOrder = useCallback(
     async (customer: CheckoutCustomerDetails) => {
@@ -85,10 +47,10 @@ export default function BuildSnackPage() {
         lng: selectedZone.lng,
       });
       setCartOpen(false);
-      setCartLines([]);
+      clearCart();
       setActiveOrder(persisted);
     },
-    [cartLines, selectedZone, submitOrder]
+    [cartLines, selectedZone, submitOrder, clearCart]
   );
 
   return (
@@ -127,7 +89,8 @@ export default function BuildSnackPage() {
         selectedZone={selectedZone}
         onSetQty={handleSetQty}
         onAddSide={handleAddItem}
-        onClear={() => setCartLines([])}
+        checkoutIssue={checkoutIssue}
+        onClear={clearCart}
         onPlaceOrder={handlePlaceOrder}
       />
 

@@ -1414,31 +1414,6 @@ export const BONDABITES_KITCHEN: NetBiteRestaurant = {
   ],
 };
 
-export interface GenericCartLine {
-  item: NetBiteMenuItem;
-  restaurant: NetBiteRestaurant;
-  quantity: number;
-}
-
-/** Appends configured custom snack/meal + plate add-ons into cart lines cleanly. */
-export function appendConfiguredItemsToCart<T extends GenericCartLine>(
-  prev: T[],
-  restaurant: NetBiteRestaurant,
-  items: NetBiteMenuItem[]
-): T[] {
-  const next =
-    prev.length > 0 && prev[0].restaurant.id !== restaurant.id ? [] : [...prev];
-  for (const item of items) {
-    const idx = next.findIndex((l) => l.item.id === item.id);
-    if (idx >= 0) {
-      next[idx] = { ...next[idx], quantity: next[idx].quantity + 1 };
-    } else {
-      next.push({ restaurant, item, quantity: 1 } as T);
-    }
-  }
-  return next;
-}
-
 /** Appends a quick-add item or priority speed-up into an active NetBiteOrder and recalculates totals. */
 export function appendWaitItemToOrder(
   prev: NetBiteOrder,
