@@ -29,7 +29,7 @@ export async function runGeminiJson<T>(params: {
     return {
       ok: false,
       configured: false,
-      error: "Gemini API key not configured yet. Set GEMINI_API_KEY in E:\\b2b\\customer\\.env.local.",
+      error: "Custom meal recommendations are temporarily unavailable.",
     };
   }
 
@@ -45,7 +45,7 @@ export async function runGeminiJson<T>(params: {
         schema: params.schema,
       },
       store: false,
-    });
+    }, { timeout_ms: 6000, retries: { strategy: "none" } });
 
     const raw = interaction.output_text?.trim();
     if (!raw) {
@@ -54,11 +54,11 @@ export async function runGeminiJson<T>(params: {
 
     const parsed = JSON.parse(raw) as T;
     return { ok: true, data: parsed };
-  } catch (err) {
+  } catch {
     return {
       ok: false,
       configured: true,
-      error: err instanceof Error ? err.message : "Gemini request failed.",
+      error: "Custom meal recommendations are temporarily unavailable.",
     };
   }
 }

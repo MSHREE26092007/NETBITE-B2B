@@ -19,14 +19,7 @@ import type {
   NetBiteRestaurant,
 } from "@/lib/netbite-data";
 
-interface Recommendation {
-  restaurantId: string;
-  restaurantName: string;
-  itemId: string;
-  itemName: string;
-  offlinePrice: number;
-  reason: string;
-}
+import { quickMeal, QUICK_PROMPTS, type Recommendation } from "@/lib/quick-meal";
 
 interface AssistantResponse {
   configured?: boolean;
@@ -39,6 +32,7 @@ interface AssistantResponse {
 
 interface GeminiCravingAssistantProps {
   open: boolean;
+  menuLoading: boolean;
   onClose: () => void;
   restaurants: NetBiteRestaurant[];
   selectedZone: ChennaiZone;
@@ -46,14 +40,9 @@ interface GeminiCravingAssistantProps {
   onApplySearch: (q: string) => void;
 }
 
-const PRESET_PROMPTS = [
-  "Best pure veg dishes under ₹150 near me",
-  "Spicy lunch under ₹250 with ₹0 markup",
-  "How much do I save vs Swiggy on a ₹300 order?",
-];
-
 export function GeminiCravingAssistant({
   open,
+  menuLoading,
   onClose,
   restaurants,
   selectedZone,
@@ -81,17 +70,26 @@ export function GeminiCravingAssistant({
 
   async function askGemini(promptText: string) {
     const clean = promptText.trim();
-    if (!clean || busy) return;
+    if (!clean || busy || menuLoading) return;
     setQuery(clean);
-    setBusy(true);
     setError(null);
     setReply(null);
     setRecommendations([]);
     setSuggestedSearch("");
 
+    const quick = quickMeal(clean, restaurants, selectedZone);
+    if (quick) {
+      setReply(quick.reply);
+      setRecommendations(quick.recommendations);
+      return;
+    }
+    setBusy(true);
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 8000);
     try {
       const res = await fetch("/api/gemini/assistant", {
         method: "POST",
+        signal: controller.signal,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           query: clean,
@@ -112,16 +110,14 @@ export function GeminiCravingAssistant({
       });
       const data = (await res.json()) as AssistantResponse;
       if (typeof data.configured === "boolean") setConfigured(data.configured);
-      if (!res.ok) {
-        setError(data.error ?? "Gemini request failed.");
-        return;
-      }
+      if (!res.ok || !data.reply) throw new Error("No answer");
       setReply(data.reply ?? "");
       setSuggestedSearch(data.suggestedSearch ?? "");
       setRecommendations(data.recommendations ?? []);
     } catch {
-      setError("Network error calling NetBite Gemini concierge.");
+      setError("Gemini couldn’t answer right now. The quick menu and savings buttons still work.");
     } finally {
+      window.clearTimeout(timeout);
       setBusy(false);
     }
   }
@@ -129,10 +125,13 @@ export function GeminiCravingAssistant({
   function handleAddRecommended(rec: Recommendation) {
     const rest = restaurants.find((r) => r.id === rec.restaurantId);
     const item = rest?.items.find((it) => it.id === rec.itemId);
-    if (rest && item) {
-      onAddItem(rest, item);
-      onClose();
+    if (!rest || !item || item.offline_price !== rec.offlinePrice) {
+      setError("The menu changed. Search again for availability and the latest price.");
+      setRecommendations([]);
+      return;
     }
+    onAddItem(rest, item);
+    onClose();
   }
 
   return (
@@ -160,7 +159,7 @@ export function GeminiCravingAssistant({
             <div className="flex items-start justify-between gap-3 border-b border-[#262626] px-5 py-4">
               <div>
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-[#B8FF3B]/15 px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase text-[#B8FF3B]">
-                  <Sparkles className="h-3 w-3" /> Powered by Gemini AI
+                  <Sparkles className="h-3 w-3" /> Live menu · Gemini for custom questions
                 </span>
                 <h2 id="gemini-assistant-title" className="mt-1.5 text-lg font-bold">
                   NetBite Smart Meal &amp; Savings Finder
@@ -198,8 +197,7 @@ export function GeminiCravingAssistant({
                 <div className="flex items-start gap-2 rounded-2xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200">
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
                   <span>
-                    Gemini AI awaits a server <code className="font-mono text-white">GEMINI_API_KEY</code> in{" "}
-                    <code className="font-mono text-white">.env.local</code> before live AI responses run.
+                    Custom AI answers are unavailable. You can still use the quick menu and savings buttons.
                   </span>
                 </div>
               )}
@@ -207,14 +205,14 @@ export function GeminiCravingAssistant({
               {/* Quick Suggestions */}
               <div className="space-y-1.5">
                 <p className="font-mono text-[10px] font-bold uppercase text-[#A1A1AA]">
-                  Quick Prompts
+                  {menuLoading ? "Loading the menu…" : "Quick answers"}
                 </p>
                 <div className="flex flex-wrap gap-1.5">
-                  {PRESET_PROMPTS.map((p) => (
+                  {QUICK_PROMPTS.map((p) => (
                     <button
                       key={p}
                       type="button"
-                      disabled={busy}
+                      disabled={menuLoading || busy}
                       onClick={() => void askGemini(p)}
                       className="rounded-full border border-[#262626] bg-[#0D0D0D] px-3 py-1.5 text-left text-[11px] font-medium text-[#A1A1AA] transition hover:border-[#B8FF3B] hover:text-white disabled:opacity-60"
                     >
@@ -266,13 +264,14 @@ export function GeminiCravingAssistant({
                             <p className="truncate text-xs font-bold text-white">
                               {rec.itemName}
                             </p>
-                            <p className="flex items-center gap-1 truncate text-[11px] text-[#A1A1AA]">
-                              <Store className="h-3 w-3 shrink-0 text-[#FF5A1F]" />
+                            <p className="text-[11px] text-[#A1A1AA]">
+                              <Store className="mr-1 inline h-3 w-3 text-[#FF5A1F]" />
                               {rec.restaurantName} · {rec.reason}
                             </p>
                           </div>
                           <button
                             type="button"
+                            aria-label={`Add ${rec.itemName} for ₹${rec.offlinePrice}`}
                             onClick={() => handleAddRecommended(rec)}
                             className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-[#B8FF3B] px-2.5 py-1.5 font-mono text-[11px] font-bold text-[#0D0D0D]"
                           >
@@ -298,12 +297,13 @@ export function GeminiCravingAssistant({
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
+                maxLength={500}
                 placeholder="Ask Gemini: Spicy veg dinner under ₹200…"
                 className="flex-1 rounded-2xl border border-[#262626] bg-[#161616] px-3.5 py-2.5 text-xs text-white placeholder:text-[#A1A1AA]/60 outline-none focus:border-[#B8FF3B]"
               />
               <button
                 type="submit"
-                disabled={busy || !query.trim()}
+                disabled={menuLoading || busy || !query.trim()}
                 className="inline-flex items-center gap-1.5 rounded-2xl bg-[#B8FF3B] px-4 py-2.5 text-xs font-bold text-[#0D0D0D] transition hover:brightness-105 disabled:opacity-60"
               >
                 <Send className="h-3.5 w-3.5" />

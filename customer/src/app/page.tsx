@@ -188,6 +188,7 @@ export default function HomePage() {
       />}
 
       {geminiOpen && <GeminiCravingAssistant
+        menuLoading={loadingRestaurants}
         open={geminiOpen}
         onClose={() => setGeminiOpen(false)}
         restaurants={restaurants}

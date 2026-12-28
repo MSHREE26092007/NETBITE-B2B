@@ -22,7 +22,7 @@ export async function POST(req: NextRequest) {
       {
         configured: false,
         error:
-          "Gemini API key not configured yet. Set GEMINI_API_KEY in E:\\b2b\\customer\\.env.local.",
+          "Voice support is currently unavailable.",
       },
       { status: 503 }
     );
@@ -93,7 +93,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         {
           configured: true,
-          error: "Gemini ephemeral token service returned an empty token.",
+          error: "Voice support is currently unavailable.",
         },
         { status: 502 }
       );
@@ -106,14 +106,11 @@ export async function POST(req: NextRequest) {
       voiceName,
       expiresAt: expireTime,
     });
-  } catch (err) {
+  } catch {
     return NextResponse.json(
       {
         configured: true,
-        error:
-          err instanceof Error
-            ? err.message
-            : "Failed to create Gemini Live session token.",
+        error: "Voice support is currently unavailable. Please try again later.",
       },
       { status: 502 }
     );

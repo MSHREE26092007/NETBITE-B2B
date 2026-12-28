@@ -322,13 +322,7 @@ export function VoiceCallWidget() {
                   <div className="flex items-start gap-2 rounded-2xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200">
                     <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
                     <span>
-                      Live voice calls require{" "}
-                      <code className="font-mono text-white">GEMINI_API_KEY</code>{" "}
-                      in{" "}
-                      <code className="font-mono text-white">
-                        E:\b2b\customer\.env.local
-                      </code>
-                      .
+                      Voice calls are currently unavailable. You can still check your order status in Order History.
                     </span>
                   </div>
                 )}
