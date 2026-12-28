@@ -1,5 +1,7 @@
 "use client";
 
+import { invoicePayment } from "@/lib/invoice";
+
 import { useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
@@ -230,9 +232,7 @@ export function InstantInvoiceModal({
                   </p>
                   <p className="font-mono text-[11px] text-neutral-700">
                     Payment:{" "}
-                    {invoice.paymentMethod === "cod"
-                      ? "Cash on Delivery"
-                      : "UPI QR on Delivery (₹0 Fee)"}
+                    {invoicePayment(invoice.paymentMethod)}
                   </p>
                 </div>
               </div>

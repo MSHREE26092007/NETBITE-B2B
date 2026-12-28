@@ -495,9 +495,9 @@ export async function executeVoiceTool(
         if (res.ok) {
           const data = (await res.json()) as { tickets?: SupportTicketRecord[] };
           for (const t of data.tickets ?? []) {
-            if (!merged.some((m) => m.ticket_code === t.ticket_code)) {
-              merged.push(t);
-            }
+            const index = merged.findIndex((m) => m.ticket_code === t.ticket_code);
+            if (index === -1) merged.push(t);
+            else merged[index] = t;
           }
         }
       } catch {

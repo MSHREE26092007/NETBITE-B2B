@@ -3,14 +3,7 @@ import { getAdminAuthStatus } from "@/lib/admin-auth";
 import { createAdminSupabaseConnection } from "@/lib/supabase-admin";
 import { syncOrderStatusToZoho } from "@/lib/zoho-crm";
 
-const ALLOWED_STATUSES = new Set([
-  "new",
-  "accepted",
-  "preparing",
-  "ready",
-  "picked_up",
-  "delivered",
-]);
+import { previousStatus } from "../../../../../../shared/order-flow";
 
 export async function PATCH(req: NextRequest) {
   const auth = await getAdminAuthStatus();
@@ -37,7 +30,8 @@ export async function PATCH(req: NextRequest) {
 
   try {
     const body = (await req.json()) as { id?: string; status?: string };
-    if (!body.id || !body.status || !ALLOWED_STATUSES.has(body.status)) {
+    const previous = previousStatus(body.status ?? "");
+    if (!body.id || !body.status || !previous) {
       return NextResponse.json({ error: "Valid id and status required." }, { status: 400 });
     }
 
@@ -45,12 +39,14 @@ export async function PATCH(req: NextRequest) {
       .from("orders")
       .update({ status: body.status })
       .eq("id", body.id)
+      .eq("status", previous)
       .select("id, status")
-      .single();
+      .maybeSingle();
 
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 400 });
     }
+    if (!data) return NextResponse.json({ error: "Order changed. Refresh to see its latest status." }, { status: 409 });
     syncOrderStatusToZoho(body.id, body.status).catch((err) => {
       console.error("[admin/orders] Zoho sync error:", err);
     });

@@ -187,13 +187,12 @@ DROP POLICY IF EXISTS "Owners and tracking customers can read orders" ON public.
 CREATE POLICY "Owners and tracking customers can read orders"
   ON public.orders
   FOR SELECT
-  TO anon, authenticated
+  TO authenticated
   USING (
     restaurant_id IN (
       SELECT id FROM public.restaurants WHERE owner_id = (select auth.uid())
     )
     OR ((select auth.uid()) IS NOT NULL AND (select auth.uid()) = customer_id)
-    OR customer_id IS NULL
   );
 
 DROP POLICY IF EXISTS "Owners can update restaurant order status" ON public.orders;

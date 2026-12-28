@@ -1,8 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import Image from "next/image";
+
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
   Bell,
   BellRing,
@@ -25,6 +27,8 @@ import { useVoiceAgent } from "@/components/VoiceAgentProvider";
 import { buildInvoiceFromNetBiteOrder } from "@/lib/invoice";
 import type { NetBiteOrder } from "@/lib/netbite-data";
 import {
+  appendWaitItemToOrder,
+  BONDABITES_KITCHEN,
   getContextualSidesForItems,
   resolveCourseFromItemIds,
   SPEED_UP_MENU_ITEM,
@@ -33,6 +37,7 @@ import {
 import {
   type PartnerOrderStatus,
   subscribeToOrderById,
+  saveOrderToCustomerHistory,
 } from "@/lib/supabase";
 
 const LIVE_STAGES: Array<{
@@ -82,18 +87,15 @@ const LIVE_STAGES: Array<{
 export function OrderTracker2D({
   order,
   onClose,
-  onAddOrderItem,
+  onOrderChanged,
 }: {
   order: NetBiteOrder | null;
   onClose: () => void;
-  onAddOrderItem?: (item: {
-    menu_item_id: string;
-    name: string;
-    offline_price: number;
-    other_app_price: number;
-    is_veg: boolean;
-  }) => void;
+  onOrderChanged?: (order: NetBiteOrder) => void;
 }) {
+  const [saving, setSaving] = useState(false);
+  const reduceMotion = useReducedMotion();
+  const lastStatus = useRef(order?.live_status);
   const [liveStatus, setLiveStatus] = useState<PartnerOrderStatus>(
     order?.live_status ?? "new"
   );
@@ -109,19 +111,15 @@ export function OrderTracker2D({
   const hasSpeedUp = Boolean(
     order?.items.some((i) => i.menu_item_id === SPEED_UP_MENU_ITEM_ID)
   );
-  const initialTotalSecs = hasSpeedUp ? 120 : 270;
-  const [totalSecs, setTotalSecs] = useState(initialTotalSecs);
-  const [remainingSecs, setRemainingSecs] = useState(initialTotalSecs);
-
   useEffect(() => {
-    if (!order) return;
-    const boosted = order.items.some(
-      (i) => i.menu_item_id === SPEED_UP_MENU_ITEM_ID
-    );
-    const nextTotal = boosted ? 120 : 270;
-    setTotalSecs(nextTotal);
-    setRemainingSecs((prev) => (boosted ? Math.min(prev, 120) : nextTotal));
-  }, [order?.id, hasSpeedUp]);
+    if (!order || lastStatus.current === liveStatus) return;
+    lastStatus.current = liveStatus;
+    if (!notifyOn || liveStatus !== "ready") return;
+    setToastMsg("Your food is ready for pickup.");
+    if ("Notification" in window && Notification.permission === "granted") {
+      try { new Notification("NetBite · Food ready for pickup", { tag: order.id }); } catch { /* in-app alert remains */ }
+    }
+  }, [liveStatus, notifyOn, order]);
 
   useEffect(() => {
     if (!order) return;
@@ -132,18 +130,14 @@ export function OrderTracker2D({
     const unsubscribe = subscribeToOrderById(order.id, {
       onConnectionChange: (state) => setSyncMode(state),
       onStatusUpdate: (nextStatus) => {
-        setLiveStatus(nextStatus);
+        setLiveStatus((current) =>
+          LIVE_STAGES.findIndex(s => s.key === nextStatus) >= LIVE_STAGES.findIndex(s => s.key === current)
+            ? nextStatus : current
+        );
       },
     });
 
-    const timer = window.setInterval(() => {
-      setRemainingSecs((prev) => (prev > 0 ? prev - 1 : 0));
-    }, 1000);
-
-    return () => {
-      unsubscribe();
-      window.clearInterval(timer);
-    };
+    return unsubscribe;
   }, [order?.id]);
 
   if (!order) return null;
@@ -158,20 +152,10 @@ export function OrderTracker2D({
       ? 110 - activeStage.progress * 90
       : 65 + (activeStage.progress - 0.5) * 85;
 
-  const elapsedPct = totalSecs > 0 ? 1 - remainingSecs / totalSecs : 1;
-  let kitchenStepIdx = 2;
-  if (stageIdx >= 3 || remainingSecs === 0) {
-    kitchenStepIdx = 3;
-  } else if (elapsedPct < 0.1 && !hasSpeedUp && stageIdx === 0) {
-    kitchenStepIdx = 1;
-  }
-
-  const mins = Math.floor(remainingSecs / 60);
-  const secs = remainingSecs % 60;
-  const countdownText = `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  const kitchenStepIdx = Math.min(3, stageIdx);
+  const canAdd = onOrderChanged && order.restaurant_id === BONDABITES_KITCHEN.id && liveStatus === "new";
   const ringCircumference = 2 * Math.PI * 46;
-  const ringPct = totalSecs > 0 ? remainingSecs / totalSecs : 0;
-  const ringOffset = ringCircumference * (1 - ringPct);
+  const ringOffset = ringCircumference * (1 - activeStage.progress);
 
   const itemIds = order.items.map((i) => i.menu_item_id);
   const contextualSides = getContextualSidesForItems(itemIds);
@@ -201,27 +185,50 @@ export function OrderTracker2D({
           // ignore
         }
       }
-      triggerQuickToast("Alerts active — we'll notify you as soon as it's ready!");
+      triggerQuickToast("Ready alerts enabled while this tracker is open.");
+    }
+  }
+
+  async function addExtra(item: Parameters<typeof appendWaitItemToOrder>[1]) {
+    if (saving || !order || !canAdd || !onOrderChanged) return;
+    setSaving(true);
+    try {
+      const updated = appendWaitItemToOrder(order, item);
+      const response = await fetch(`/api/netbite/orders/${encodeURIComponent(order.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ item: item.menu_item_id, expectedTotal: updated.grand_total }),
+      });
+      const payload = await response.json();
+      if (!response.ok || !payload.order) throw new Error(payload.error || "Unable to confirm this change.");
+      saveOrderToCustomerHistory(updated);
+      onOrderChanged(updated);
+      triggerQuickToast(`${item.name} added. New total ₹${updated.grand_total}.`);
+      void fetch("/api/zoho/sync-order", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ orderId: order.id }),
+      }).catch(() => {});
+    } catch (err) {
+      triggerQuickToast(err instanceof Error ? err.message : "Check your order before retrying.");
+    } finally {
+      setSaving(false);
     }
   }
 
   function handleSpeedUpInKitchen() {
-    if (hasSpeedUp || !onAddOrderItem) return;
-    onAddOrderItem({
+    if (hasSpeedUp) return;
+    void addExtra({
       menu_item_id: SPEED_UP_MENU_ITEM.id,
       name: SPEED_UP_MENU_ITEM.name,
       offline_price: SPEED_UP_MENU_ITEM.offline_price,
       other_app_price: SPEED_UP_MENU_ITEM.other_app_price,
       is_veg: true,
     });
-    setTotalSecs(120);
-    setRemainingSecs((prev) => Math.min(prev, 120));
-    triggerQuickToast("Queue jumped! Prep time cut to ~2 minutes ⚡");
   }
 
   async function copyFlexReceipt() {
     if (!order) return;
-    const text = `⚡ NetBite Savings Flex (${order.id})\nOrdered from ${order.restaurant_name} (${order.zone_label})\nPaid: ₹${order.grand_total} (Flat ₹15 fee · ₹0 markup · ₹0 tip)\nSaved ₹${order.savings} vs other delivery apps!`;
+    const text = `⚡ NetBite Savings Flex (${order.id})\nOrdered from ${order.restaurant_name} (${order.zone_label})\nOrder total: ₹${order.grand_total} (Flat ₹15 fee · ₹0 markup · ₹0 tip)\nSaved ₹${order.savings} vs other delivery apps!`;
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
@@ -306,8 +313,8 @@ export function OrderTracker2D({
                 <div className="relative aspect-[16/9] w-full overflow-hidden">
                   <video
                     src="/bondabites/cook.mp4"
-                    autoPlay
-                    loop
+                    autoPlay={!reduceMotion}
+                    loop={!reduceMotion}
                     muted
                     playsInline
                     className="h-full w-full scale-[1.04] object-cover"
@@ -315,7 +322,7 @@ export function OrderTracker2D({
                   <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0D0D0D] via-transparent to-black/30" />
                   <span className="absolute left-3 top-3 inline-flex items-center gap-1.5 rounded-full bg-black/70 px-2.5 py-1 font-mono text-[10px] font-bold text-[#FF5A1F] backdrop-blur-sm">
                     <span className="h-2 w-2 animate-pulse rounded-full bg-[#FF5A1F]" />
-                    LIVE KADAI FEED
+                    COOKING PREVIEW
                   </span>
                 </div>
 
@@ -345,10 +352,10 @@ export function OrderTracker2D({
                   </svg>
                   <div className="absolute text-center">
                     <span className="block font-mono text-lg font-extrabold text-white">
-                      {countdownText}
+                      {stageIdx + 1} / {LIVE_STAGES.length}
                     </span>
                     <span className="block text-[9px] text-[#A1A1AA]">
-                      min left
+                      order stage
                     </span>
                   </div>
                 </div>
@@ -358,15 +365,9 @@ export function OrderTracker2D({
               <div className="rounded-2xl border border-[#262626] bg-[#0D0D0D] p-3.5">
                 <div className="mb-2.5 text-center">
                   <h3 className="text-base font-bold italic text-white">
-                    {kitchenStepIdx === 3
-                      ? "Your snack is ready!"
-                      : kitchenStepIdx === 1
-                        ? "Mixing fresh batter!"
-                        : "Your snack is frying!"}
+                    {activeStage.label}
                   </h3>
-                  <p className="text-[11px] text-[#A1A1AA]">
-                    Hang tight, it&apos;s coming hot and fresh.
-                  </p>
+                  <p className="text-[11px] text-[#A1A1AA]">{activeStage.sub}</p>
                 </div>
 
                 <div className="grid grid-cols-4 gap-2">
@@ -523,7 +524,7 @@ export function OrderTracker2D({
 
             {/* Right: Speed-Up + While You Wait Quick-Add + Savings Flex Receipt */}
             <div className="space-y-4 md:col-span-5">
-              {onAddOrderItem && (
+              {canAdd && (
                 <div
                   className={`flex items-center justify-between gap-2.5 rounded-2xl border p-3.5 ${
                     hasSpeedUp
@@ -540,13 +541,13 @@ export function OrderTracker2D({
                         Make it faster
                       </p>
                       <p className="text-[11px] text-[#A1A1AA]">
-                        Jump the queue (~2 min ETA)
+                        Priority request before acceptance
                       </p>
                     </div>
                   </div>
                   <button
                     type="button"
-                    disabled={hasSpeedUp}
+                    disabled={hasSpeedUp || saving}
                     onClick={handleSpeedUpInKitchen}
                     className={`shrink-0 rounded-full px-3 py-1.5 font-mono text-[11px] font-bold transition ${
                       hasSpeedUp
@@ -559,7 +560,7 @@ export function OrderTracker2D({
                 </div>
               )}
 
-              {onAddOrderItem && (
+              {canAdd && (
                 <div className="rounded-2xl border border-[#262626] bg-[#0D0D0D] p-3.5">
                   <div className="mb-2.5 flex items-center gap-2">
                     <span className="text-xs font-bold italic text-white">
@@ -577,7 +578,7 @@ export function OrderTracker2D({
                           key={side.id}
                           className="flex flex-col justify-between gap-1.5 rounded-xl border border-[#262626] bg-[#161616] p-2"
                         >
-                          <img
+                          <Image width={100} height={100}
                             src={side.img}
                             alt={side.name}
                             className="mx-auto h-12 w-full object-contain"
@@ -594,17 +595,15 @@ export function OrderTracker2D({
                             </span>
                             <button
                               type="button"
+                              disabled={saving}
                               onClick={() => {
-                                onAddOrderItem({
+                                void addExtra({
                                   menu_item_id: side.id,
                                   name: side.name,
                                   offline_price: side.price,
                                   other_app_price: side.otherAppPrice,
                                   is_veg: side.isVeg,
                                 });
-                                triggerQuickToast(
-                                  `${side.name} added to your live order!`
-                                );
                               }}
                               className={`rounded-full px-2 py-0.5 text-[9px] font-bold transition active:scale-95 ${
                                 existing
@@ -752,7 +751,7 @@ export function OrderTracker2D({
       </motion.div>
       </AnimatePresence>
       <InstantInvoiceModal
-        invoice={invoiceOpen ? buildInvoiceFromNetBiteOrder(order) : null}
+        invoice={invoiceOpen ? buildInvoiceFromNetBiteOrder({ ...order, live_status: liveStatus }) : null}
         onClose={() => setInvoiceOpen(false)}
       />
     </>

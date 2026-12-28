@@ -266,28 +266,24 @@ export function HeroReceiptFlow({
                 aria-hidden="true"
               >
                 <circle cx="24" cy="24" r="18" fill="#0D0D0D" stroke="#262626" strokeWidth="1.5" />
-                <motion.path
+                <path
                   d="M15 24H32M32 24L27 19M32 24L27 29"
                   stroke="#B8FF3B"
                   strokeWidth="2.2"
                   strokeLinecap="round"
                   strokeLinejoin="round"
-                  initial={{ x: 0 }}
-                  animate={{ x: [0, 3, 0] }}
-                  transition={{ repeat: Infinity, duration: 1.4, ease: "easeInOut" }}
-                  style={{ willChange: "transform" }}
+                  className="receipt-arrow"
                 />
               </svg>
 
               {/* Other Apps Receipt — AnimatePresence skips initial mount jump, smoothly swaps on tab click */}
-              <AnimatePresence mode="wait" initial={false}>
+              <AnimatePresence mode="popLayout" initial={false}>
                 <motion.div
                   key={`other-${s.id}`}
                   initial={{ opacity: 0, x: -10 }}
                   animate={{ opacity: 1, x: 0 }}
                   exit={{ opacity: 0, x: -6, transition: { duration: 0.12 } }}
                   transition={SPRING_RECEIPT}
-                  style={{ willChange: "transform, opacity" }}
                   className="rounded-2xl border border-[#262626] bg-[#0D0D0D] p-4"
                 >
                   <div className="mb-3 flex items-center justify-between">
@@ -332,14 +328,13 @@ export function HeroReceiptFlow({
               </AnimatePresence>
 
               {/* NetBite Glowing Receipt */}
-              <AnimatePresence mode="wait" initial={false}>
+              <AnimatePresence mode="popLayout" initial={false}>
                 <motion.div
                   key={`netbite-${s.id}`}
                   initial={{ opacity: 0, x: 10 }}
                   animate={{ opacity: 1, x: 0 }}
                   exit={{ opacity: 0, x: 6, transition: { duration: 0.12 } }}
                   transition={SPRING_RECEIPT}
-                  style={{ willChange: "transform, opacity" }}
                   className="relative rounded-2xl border-2 border-[#B8FF3B] bg-[#0D0D0D] p-4 shadow-[0_0_32px_rgba(184,255,59,0.16)]"
                 >
                   <div className="mb-3 flex items-center justify-between">

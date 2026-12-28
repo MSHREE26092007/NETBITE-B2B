@@ -1,7 +1,8 @@
 "use client";
 
-import { useRef, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import Image, { getImageProps } from "next/image";
+import { memo, useRef, useState } from "react";
+import { AnimatePresence, motion, useInView, useReducedMotion } from "framer-motion";
 import { Check, Flame, RotateCcw, ShoppingBag, Sparkles, Utensils } from "lucide-react";
 import type { NetBiteMenuItem, NetBiteRestaurant } from "@/lib/netbite-data";
 import { DietBadge } from "@/components/DietBadge";
@@ -54,7 +55,12 @@ interface SnackBuilderSectionProps {
   onOpenCart: () => void;
 }
 
-export function SnackBuilderSection({
+function plateImage(src: string, width: number) {
+  const { props } = getImageProps({ src, width, height: width, alt: "", loading: "eager" });
+  return { srcSet: props.srcSet, src: props.src, decoding: props.decoding };
+}
+
+export const SnackBuilderSection = memo(function SnackBuilderSection({
   onAddConfiguredSnack,
   onOpenCart,
 }: SnackBuilderSectionProps) {
@@ -72,6 +78,8 @@ export function SnackBuilderSection({
   const particleIdRef = useRef(0);
   const plateRef = useRef<HTMLDivElement | null>(null);
 
+  const plateVisible = useInView(plateRef, { margin: "80px" });
+  const reduceMotion = useReducedMotion();
   const course = MEAL_COURSES[activeMeal];
   const draft = drafts[activeMeal];
   const useNonVegMain = dietMode === "veg" ? false : draft.isNonVegMain;
@@ -188,6 +196,7 @@ export function SnackBuilderSection({
     15;
 
   function triggerPourParticles(color: string, sourceEl?: HTMLElement | null) {
+    if (reduceMotion || !plateVisible) return;
     let startOffset = 0;
     if (sourceEl && plateRef.current) {
       const sRect = sourceEl.getBoundingClientRect();
@@ -195,7 +204,7 @@ export function SnackBuilderSection({
       startOffset =
         sRect.left + sRect.width / 2 - (pRect.left + pRect.width / 2);
     }
-    const batch: PourParticle[] = Array.from({ length: 10 }, () => {
+    const batch: PourParticle[] = Array.from({ length: 6 }, () => {
       particleIdRef.current += 1;
       return {
         id: particleIdRef.current,
@@ -205,7 +214,7 @@ export function SnackBuilderSection({
         targetY: (Math.random() - 0.5) * 32,
       };
     });
-    setParticles((prev) => [...prev, ...batch]);
+    setParticles((prev) => [...prev.slice(-12), ...batch]);
     window.setTimeout(() => {
       const ids = new Set(batch.map((b) => b.id));
       setParticles((prev) => prev.filter((p) => !ids.has(p.id)));
@@ -297,7 +306,7 @@ export function SnackBuilderSection({
             hint: MEAL_COURSES[targetMeal].cookedHint,
           },
         }));
-      }, 1450);
+      }, reduceMotion ? 0 : 850);
       return;
     }
 
@@ -349,12 +358,7 @@ export function SnackBuilderSection({
     onOpenCart();
   }
 
-  const plateItemScaleClass =
-    draft.size === "S"
-      ? "w-[30%]"
-      : draft.size === "L"
-        ? "w-[42%]"
-        : "w-[36%]";
+  const plateScale = draft.size === "S" ? 0.83 : draft.size === "L" ? 1.17 : 1;
 
   const leftAddons = visibleAddons.filter(
     (a) => a.placement === "left" && activeAddonIds.includes(a.id)
@@ -628,7 +632,7 @@ export function SnackBuilderSection({
                             : "border-[#262626] group-hover:border-white/30"
                         }`}
                       >
-                        <img
+                        <Image width={76} height={76}
                           src={ing.img}
                           alt={ing.name}
                           className="h-full w-full rounded-full object-contain"
@@ -695,7 +699,7 @@ export function SnackBuilderSection({
                             : "border-[#262626] group-hover:border-white/30"
                         }`}
                       >
-                        <img
+                        <Image width={76} height={76}
                           src={ad.img}
                           alt={ad.name}
                           className="h-full w-full rounded-full object-contain"
@@ -824,7 +828,7 @@ export function SnackBuilderSection({
                   }}
                 />
 
-                <img
+                <Image width={490} height={314}
                   src="/bondabites/plate-empty-trans.png"
                   alt="Clay plate with fresh banana leaf"
                   className="relative z-0 h-full w-full object-contain drop-shadow-[0_18px_28px_rgba(0,0,0,0.8)]"
@@ -842,7 +846,7 @@ export function SnackBuilderSection({
                     return (
                       <motion.img
                         key={ad.id}
-                        src={ad.plateImg}
+                        {...plateImage(ad.plateImg, 112)}
                         alt={ad.fullName}
                         initial={{ opacity: 0, y: -26, scale: 0.72 }}
                         animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -866,7 +870,7 @@ export function SnackBuilderSection({
                     return (
                       <motion.img
                         key={ad.id}
-                        src={ad.plateImg}
+                        {...plateImage(ad.plateImg, 112)}
                         alt={ad.fullName}
                         initial={{ opacity: 0, y: -26, scale: 0.72 }}
                         animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -884,7 +888,7 @@ export function SnackBuilderSection({
                     {bowlAddons.map((ad) => (
                       <motion.img
                         key={ad.id}
-                        src={ad.plateImg}
+                        {...plateImage(ad.plateImg, 112)}
                         alt={ad.fullName}
                         initial={{ opacity: 0, scale: 0.4, y: -16 }}
                         animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -902,17 +906,18 @@ export function SnackBuilderSection({
 
                 {/* Center Dish (Pre-Cook -> Flame Sizzle -> Plated Hot) */}
                 <div
-                  className={`absolute left-1/2 top-[41%] z-10 aspect-square -translate-x-1/2 -translate-y-1/2 transition-all duration-300 ${plateItemScaleClass}`}
+                  className="absolute left-1/2 top-[41%] z-10 aspect-square w-[36%] -translate-x-1/2 -translate-y-1/2 transition-transform duration-200"
+                  style={{ transform: `scale(${plateScale})` }}
                 >
                   {activeIngredientIds.length > 0 && (
                     <>
                       <motion.img
                         key={`${course.id}-${useNonVegMain ? "nv" : "veg"}-raw`}
-                        src={activeMain.rawImg}
+                        {...plateImage(activeMain.rawImg, 208)}
                         alt={activeMain.rawAlt}
                         initial={{ opacity: 0, scale: 0.55 }}
                         animate={
-                          isCooking
+                          isCooking && plateVisible && !reduceMotion
                             ? {
                                 opacity: 1,
                                 scale: [1, 1.05, 0.98, 1.04],
@@ -933,7 +938,7 @@ export function SnackBuilderSection({
                               }
                         }
                         transition={
-                          isCooking
+                          isCooking && plateVisible && !reduceMotion
                             ? { repeat: Infinity, duration: 0.25 }
                             : { duration: 0.4 }
                         }
@@ -942,7 +947,7 @@ export function SnackBuilderSection({
                       {activeMain.rawImg !== activeMain.cookedImg && (
                         <motion.img
                           key={`${course.id}-${useNonVegMain ? "nv" : "veg"}-cooked`}
-                          src={activeMain.cookedImg}
+                          {...plateImage(activeMain.cookedImg, 208)}
                           alt={activeMain.cookedAlt}
                           initial={false}
                           animate={{
@@ -957,7 +962,7 @@ export function SnackBuilderSection({
                   )}
 
                   {/* Flame Effect while cooking */}
-                  {isCooking && (
+                  {isCooking && plateVisible && !reduceMotion && (
                     <div className="pointer-events-none absolute -inset-6 z-30 flex items-end justify-center">
                       <div className="absolute inset-2 animate-pulse rounded-full bg-orange-500/40 blur-xl" />
                       {[0, 1, 2, 3].map((idx) => (
@@ -980,22 +985,13 @@ export function SnackBuilderSection({
                   )}
 
                   {/* Steam Effect after cooking */}
-                  {draft.isCooked && (
+                  {draft.isCooked && plateVisible && !reduceMotion && (
                     <div className="pointer-events-none absolute -top-10 left-0 right-0 z-30 flex justify-center gap-3">
                       {[0, 1, 2].map((idx) => (
-                        <motion.span
+                        <span
                           key={idx}
-                          animate={{
-                            y: [8, -28],
-                            opacity: [0, 0.6, 0],
-                            scaleX: [0.8, 1.5],
-                          }}
-                          transition={{
-                            repeat: Infinity,
-                            duration: 2.2,
-                            delay: idx * 0.65,
-                          }}
-                          className="h-10 w-5 rounded-full bg-white/30 blur-md"
+                          className="plate-steam h-10 w-5 rounded-full bg-white/30 blur-md"
+                          style={{ animationDelay: `${idx * 0.65}s` }}
                         />
                       ))}
                     </div>
@@ -1051,4 +1047,4 @@ export function SnackBuilderSection({
       </div>
     </section>
   );
-}
+});

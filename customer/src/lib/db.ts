@@ -1,3 +1,4 @@
+import { kitchenLocation } from "./kitchen-location";
 import { distanceKm } from "@/lib/geo";
 import { getDemoStore, isDemoMode } from "@/lib/demo/data";
 import { lookupOsmRestaurantById } from "@/lib/osm-discovery";
@@ -15,6 +16,19 @@ import type {
 import { createServiceClient } from "@/lib/supabase/admin";
 
 export { isDemoMode };
+
+// The original Supabase schema stores cuisine and area, without the newer map fields.
+function publicRestaurant(row: Restaurant & { area?: string; cuisine?: string }): Restaurant {
+  const { lat, lng } = kitchenLocation(row);
+  return {
+    id: row.id, name: row.name, is_open: row.is_open, lat, lng,
+    cuisine_tags: row.cuisine_tags ?? [row.cuisine ?? "Chennai kitchen"],
+    address: row.address ?? [row.area, "Chennai"].filter(Boolean).join(", "),
+    avg_prep_mins: row.avg_prep_mins ?? 18, fssai_number: row.fssai_number,
+    is_pure_veg: row.is_pure_veg, image_url: row.image_url,
+    rating: row.rating, rating_count: row.rating_count,
+  };
+}
 
 function enrichRestaurant(r: Restaurant, menu: MenuItem[]): Restaurant {
   if (menu.length === 0) return r;
@@ -71,10 +85,10 @@ export async function listRestaurantsNear(
   }
 
   const supabase = createServiceClient();
-  const { data, error } = await supabase.from("restaurants").select("*").eq("is_open", true);
+  const { data, error } = await supabase.from("restaurants").select("*").eq("is_open", true).eq("is_verified", true);
   if (error) throw error;
 
-  return ((data ?? []) as Restaurant[])
+  return ((data ?? []) as Restaurant[]).map(publicRestaurant)
     .map((r) => ({
       ...r,
       distance_km: Math.round(distanceKm(lat, lng, r.lat, r.lng) * 100) / 100,
@@ -104,7 +118,7 @@ export async function getRestaurant(id: string): Promise<Restaurant | null> {
     .eq("id", id)
     .maybeSingle();
   if (error) throw error;
-  if (data) return data as Restaurant;
+  if (data) return data.is_verified === false ? null : publicRestaurant(data as Restaurant);
   if (id.startsWith("osm-")) {
     const found = await lookupOsmRestaurantById(id);
     return found?.restaurant ?? null;
@@ -247,11 +261,12 @@ export async function getOrder(id: string): Promise<Order | null> {
   }
 
   const supabase = createServiceClient();
-  const { data, error } = await supabase
-    .from("orders")
-    .select("*, restaurant:restaurants(*), delivery:deliveries(*)")
-    .eq("id", id)
-    .maybeSingle();
+  const read = (columns: string) => supabase.from("orders").select(columns).eq("id", id).maybeSingle<Order>();
+  let result = await read("*, restaurant:restaurants(name,area), delivery:deliveries(*)");
+  if (result.error?.code === "PGRST200") {
+    result = await read("*, restaurant:restaurants(name,area)");
+  }
+  const { data, error } = result;
   if (error) throw error;
   if (!data) return null;
   const row = data as Order & { delivery?: Delivery | Delivery[] | null };
@@ -284,13 +299,15 @@ export async function listOrders(filters?: {
   }
 
   const supabase = createServiceClient();
-  let q = supabase
-    .from("orders")
-    .select("*, restaurant:restaurants(*), delivery:deliveries(*)")
-    .order("created_at", { ascending: false });
-  if (filters?.restaurantId) q = q.eq("restaurant_id", filters.restaurantId);
-  if (filters?.customerId) q = q.eq("customer_id", filters.customerId);
-  const { data, error } = await q;
+  const read = (columns: string) => {
+    let q = supabase.from("orders").select(columns).order("created_at", { ascending: false });
+    if (filters?.restaurantId) q = q.eq("restaurant_id", filters.restaurantId);
+    if (filters?.customerId) q = q.eq("customer_id", filters.customerId);
+    return q.overrideTypes<Order[], { merge: false }>();
+  };
+  let result = await read("*, restaurant:restaurants(name,area), delivery:deliveries(*)");
+  if (result.error?.code === "PGRST200") result = await read("*, restaurant:restaurants(name,area)");
+  const { data, error } = result;
   if (error) throw error;
   return ((data ?? []) as (Order & { delivery?: Delivery | Delivery[] | null })[]).map(
     (row) => ({
@@ -419,9 +436,9 @@ export async function createRestaurant(
 export async function listAllRestaurants(): Promise<Restaurant[]> {
   if (isDemoMode()) return [...getDemoStore().restaurants];
   const supabase = createServiceClient();
-  const { data, error } = await supabase.from("restaurants").select("*").order("name");
+  const { data, error } = await supabase.from("restaurants").select("*").eq("is_verified", true).eq("is_open", true).order("name");
   if (error) throw error;
-  return (data ?? []) as Restaurant[];
+  return ((data ?? []) as Restaurant[]).map(publicRestaurant);
 }
 
 export async function getPartnerRestaurant(ownerId?: string): Promise<Restaurant | null> {

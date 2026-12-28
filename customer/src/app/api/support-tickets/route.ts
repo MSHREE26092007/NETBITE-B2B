@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { receiptIds, setOrderAccessCookie } from "@/lib/order-access";
 import { normalizeIndianPhone } from "@/lib/phone";
 import {
   createSupportTicketServer,
@@ -19,8 +20,8 @@ export async function GET(req: NextRequest) {
     const ticketCode = searchParams.get("ticketCode") ?? undefined;
     const phone = searchParams.get("phone") ?? undefined;
 
-    const tickets = await lookupSupportTicketsServer({ ticketCode, phone });
-    return NextResponse.json({ tickets });
+    const tickets = await lookupSupportTicketsServer({ ticketCode, phone, ids: receiptIds(req, "ticket") });
+    return NextResponse.json({ tickets }, { headers: { "Cache-Control": "private, no-store" } });
   } catch {
     return NextResponse.json(
       { error: "Failed to fetch support tickets." },
@@ -101,6 +102,10 @@ export async function POST(req: NextRequest) {
       transcriptExcerpt: body.transcriptExcerpt?.slice(0, 1200) ?? null,
     });
 
+    if (process.env.NODE_ENV === "production" && result.persisted !== "supabase") {
+      return NextResponse.json({ error: "Support is unavailable. Please retry shortly." }, { status: 503 });
+    }
+    await setOrderAccessCookie("ticket-" + result.ticket.id);
     return NextResponse.json({
       ok: true,
       persisted: result.persisted,

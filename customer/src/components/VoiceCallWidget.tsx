@@ -25,7 +25,7 @@ import {
 import { DietBadge } from "@/components/DietBadge";
 import { useVoiceAgent } from "@/components/VoiceAgentProvider";
 import { CATEGORY_LABELS } from "@/lib/support-ticket-types";
-import { VOICE_PRESETS, type VoicePresetName } from "@/lib/voice-agent-config";
+import { VOICE_PRESETS, type VoicePresetName } from "@/lib/voice-presets";
 
 const QUICK_CALL_TOPICS = [
   "Where is my latest order?",

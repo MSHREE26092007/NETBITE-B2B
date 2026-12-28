@@ -126,8 +126,7 @@ export async function createSupportTicketServer(
 
       if (!error) {
         // Also keep in process memory so immediate lookups work even without service key
-        const mem = getMemoryTicketStore();
-        mem.unshift(record);
+        if (process.env.NODE_ENV !== "production") getMemoryTicketStore().unshift(record);
         triggerZohoTicketSync(record);
         return { ticket: record, persisted: "supabase" };
       }
@@ -136,6 +135,7 @@ export async function createSupportTicketServer(
     }
   }
 
+  if (process.env.NODE_ENV === "production") return { ticket: record, persisted: "memory" };
   const mem = getMemoryTicketStore();
   mem.unshift(record);
   if (mem.length > 200) mem.length = 200;
@@ -146,67 +146,32 @@ export async function createSupportTicketServer(
 export async function lookupSupportTicketsServer(params: {
   ticketCode?: string;
   phone?: string;
+  ids: string[];
 }): Promise<SupportTicketRecord[]> {
-  const codeQuery = params.ticketCode?.trim().toUpperCase() ?? "";
-  const phoneDigits = (params.phone ?? "").replace(/\D/g, "").slice(-10);
-
-  const mem = getMemoryTicketStore();
-  const matches = new Map<string, SupportTicketRecord>();
-
-  for (const t of mem) {
-    const matchCode = codeQuery && t.ticket_code.toUpperCase() === codeQuery;
-    const matchPhone =
-      phoneDigits &&
-      t.customer_phone.replace(/\D/g, "").slice(-10) === phoneDigits;
-    if (matchCode || matchPhone) {
-      matches.set(t.ticket_code, t);
+  const code = params.ticketCode?.trim().toUpperCase();
+  const phone = params.phone?.replace(/\D/g, "").slice(-10);
+  const auth = await createServerSupabase();
+  const userId = (await auth?.auth.getUser())?.data.user?.id;
+  const db = getOptionalServiceClient() ?? auth;
+  const tickets = new Map<string, SupportTicketRecord>();
+  const include = (row: SupportTicketRecord) => {
+    if (!(userId && row.customer_id === userId) && !params.ids.includes(row.id)) return;
+    if (code && row.ticket_code !== code) return;
+    if (phone && row.customer_phone.replace(/\D/g, "").slice(-10) !== phone) return;
+    tickets.set(row.id, { ...row, admin_notes: null, transcript_excerpt: null });
+  };
+  if (process.env.NODE_ENV !== "production") getMemoryTicketStore().forEach(include);
+  if (db && (userId || params.ids.length)) {
+    let query = db.from("support_tickets").select("*");
+    if (userId && params.ids.length) {
+      query = query.or(`customer_id.eq.${userId},id.in.(${params.ids.join(",")})`);
+    } else {
+      query = userId ? query.eq("customer_id", userId) : query.in("id", params.ids);
     }
+    if (code) query = query.eq("ticket_code", code);
+    const { data, error } = await query.order("created_at", { ascending: false }).limit(50);
+    if (error && process.env.NODE_ENV === "production") throw error;
+    (data ?? []).forEach(include);
   }
-
-  const serviceClient = getOptionalServiceClient();
-  const serverSupabase = serviceClient ?? (await createServerSupabase());
-  if (serverSupabase) {
-    try {
-      if (codeQuery) {
-        const { data } = await serverSupabase
-          .from("support_tickets")
-          .select("*")
-          .eq("ticket_code", codeQuery)
-          .limit(5);
-        for (const row of (data ?? []) as SupportTicketRecord[]) {
-          matches.set(row.ticket_code, row);
-        }
-      } else if (phoneDigits) {
-        const { data } = await serverSupabase
-          .from("support_tickets")
-          .select("*")
-          .ilike("customer_phone", `%${phoneDigits}`)
-          .order("created_at", { ascending: false })
-          .limit(10);
-        for (const row of (data ?? []) as SupportTicketRecord[]) {
-          matches.set(row.ticket_code, row);
-        }
-      } else {
-        const { data: userData } = await serverSupabase.auth.getUser();
-        if (userData.user) {
-          const { data } = await serverSupabase
-            .from("support_tickets")
-            .select("*")
-            .eq("customer_id", userData.user.id)
-            .order("created_at", { ascending: false })
-            .limit(15);
-          for (const row of (data ?? []) as SupportTicketRecord[]) {
-            matches.set(row.ticket_code, row);
-          }
-        }
-      }
-    } catch {
-      // Ignore if table doesn't exist yet
-    }
-  }
-
-  return Array.from(matches.values()).sort(
-    (a, b) =>
-      new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
-  );
+  return [...tickets.values()].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
 }

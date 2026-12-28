@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { refreshWhileVisible } from "../../../../../shared/order-flow";
 import Link from "next/link";
 import { ExternalLink, Phone } from "lucide-react";
 import { OrderTracker } from "@/components/order-tracker";
@@ -12,14 +13,25 @@ import { formatINR } from "@/lib/utils";
 export function OrderTrackingClient({ id }: { id: string }) {
   const [order, setOrder] = useState<Order | null>(null);
 
+  const [error, setError] = useState("");
   const refresh = useCallback(async () => {
-    const res = await fetch(`/api/orders/${id}`);
-    const data = await res.json();
-    setOrder(data.order ?? null);
+    try {
+      const res = await fetch(`/api/orders/${encodeURIComponent(id)}`, { cache: "no-store" });
+      if (!res.ok) {
+        setError(res.status === 403 ? "Open this order on the device used at checkout." : "Unable to load this order.");
+        return;
+      }
+      const data = await res.json();
+      setOrder(data.order);
+      setError("");
+    } catch {
+      setError("Waiting for a connection to update your order.");
+    }
   }, [id]);
 
   useEffect(() => {
-    refresh();
+    void refresh();
+    const stop = refreshWhileVisible(refresh, 5000);
     const supabase = createBrowserSupabase();
 
     if (supabase) {
@@ -48,14 +60,15 @@ export function OrderTrackingClient({ id }: { id: string }) {
         .subscribe();
 
       return () => {
+        stop();
         void supabase.removeChannel(channel);
       };
     }
 
-    const t = setInterval(refresh, 2000);
-    return () => clearInterval(t);
+    return stop;
   }, [id, refresh]);
 
+  if (error) return <p role="alert">{error} <Link href="/orders" className="underline">Order history</Link></p>;
   if (!order) {
     return <div className="h-48 animate-pulse rounded-2xl bg-slate-200/70" />;
   }
@@ -132,7 +145,7 @@ export function OrderTrackingClient({ id }: { id: string }) {
           ))}
         </ul>
         <p className="mt-3 text-xs text-slate-500">
-          Drop: {order.drop_address.line1}, {order.drop_address.area}
+          Drop: {order.delivery_address ?? [order.drop_address?.line1, order.drop_address?.area].filter(Boolean).join(", ")}
         </p>
       </div>
 

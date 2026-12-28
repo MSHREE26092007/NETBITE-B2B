@@ -441,7 +441,7 @@ export default function OrderHistoryPage() {
       </main>
 
       <OrderTracker2D
-        order={activeTrackerOrder}
+        order={orders.find(o => o.id === activeTrackerOrder?.id) ?? activeTrackerOrder}
         onClose={() => setActiveTrackerOrder(null)}
       />
 

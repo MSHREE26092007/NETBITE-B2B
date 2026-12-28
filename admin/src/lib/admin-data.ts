@@ -38,6 +38,9 @@ export interface AdminOrderRow {
   food_total: number;
   platform_fee: number;
   grand_total: number;
+  delivery_fee: number;
+  payment_method: string | null;
+  payment_status: string | null;
   status: string;
   created_at: string;
 }
@@ -117,7 +120,7 @@ export async function fetchAdminOverview(): Promise<AdminOverviewPayload> {
   }
 
   const { client, mode } = conn;
-  const [restRes, menuRes, ordersRes] = await Promise.all([
+  const [restRes, menuRes, ordersRes, ticketsRes] = await Promise.all([
     client
       .from("restaurants")
       .select(
@@ -130,9 +133,12 @@ export async function fetchAdminOverview(): Promise<AdminOverviewPayload> {
     client
       .from("orders")
       .select(
-        "id, restaurant_id, customer_name, customer_phone, delivery_address, items, food_total, platform_fee, grand_total, status, created_at"
+        "id, restaurant_id, customer_name, customer_phone, delivery_address, items, food_total, platform_fee, grand_total, delivery_fee, payment_method, payment_status, status, created_at"
       )
       .order("created_at", { ascending: false }),
+    mode === "service_role" ? client.from("support_tickets")
+      .select("id, ticket_code, order_id, customer_name, customer_phone, category, preferred_resolution, priority, language, summary, status, admin_notes, created_at")
+      .order("created_at", { ascending: false }).limit(50) : null,
   ]);
 
   const queryError =
@@ -196,6 +202,9 @@ export async function fetchAdminOverview(): Promise<AdminOverviewPayload> {
       food_total: Number(o.food_total ?? 0),
       platform_fee: Number(o.platform_fee ?? 15),
       grand_total: Number(o.grand_total ?? 0),
+      delivery_fee: Number(o.delivery_fee ?? Math.max(0, o.grand_total - o.food_total - o.platform_fee)),
+      payment_method: o.payment_method,
+      payment_status: o.payment_status,
       status: String(o.status ?? "new"),
       created_at: o.created_at,
     };
@@ -209,23 +218,7 @@ export async function fetchAdminOverview(): Promise<AdminOverviewPayload> {
     0
   );
 
-  let supportTickets: AdminSupportTicketRow[] = [];
-  if (mode === "service_role") {
-    try {
-      const ticketsRes = await client
-        .from("support_tickets")
-        .select(
-          "id, ticket_code, order_id, customer_name, customer_phone, category, preferred_resolution, priority, language, summary, status, admin_notes, created_at"
-        )
-        .order("created_at", { ascending: false })
-        .limit(50);
-      if (!ticketsRes.error && Array.isArray(ticketsRes.data)) {
-        supportTickets = ticketsRes.data as AdminSupportTicketRow[];
-      }
-    } catch {
-      // Tolerate missing migration 003 gracefully
-    }
-  }
+  const supportTickets = (ticketsRes?.data ?? []) as AdminSupportTicketRow[];
 
   return {
     supabaseConfigured: true,
@@ -248,5 +241,6 @@ export async function fetchAdminOverview(): Promise<AdminOverviewPayload> {
     orders,
     activeOrders,
     supportTickets,
+    ...(ticketsRes?.error && { error: "Support tickets could not be refreshed." }),
   };
 }

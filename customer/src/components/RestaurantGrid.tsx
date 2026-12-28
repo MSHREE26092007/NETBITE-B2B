@@ -1,5 +1,7 @@
 "use client";
 
+import Image from "next/image";
+
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { AnimatePresence, motion } from "framer-motion";
@@ -68,9 +70,10 @@ export function RestaurantGrid({
 }: RestaurantGridProps) {
   const [category, setCategory] = useState<NetBiteCategory>("All");
   const [vegOnly, setVegOnly] = useState(false);
-  const [activeRestaurant, setActiveRestaurant] =
+  const [selectedRestaurant, setActiveRestaurant] =
     useState<NetBiteRestaurant | null>(null);
 
+  const activeRestaurant = restaurants.find(r => r.id === selectedRestaurant?.id);
   const filtered = useMemo(() => {
     const q = craving.trim().toLowerCase();
     return restaurants
@@ -287,7 +290,7 @@ export function RestaurantGrid({
                     onClick={() => setActiveRestaurant(r)}
                     className="relative h-48 cursor-pointer overflow-hidden"
                   >
-                    <img
+                    <Image width={440} height={192}
                       src={r.cover_image}
                       alt={r.name}
                       className="h-full w-full object-cover transition duration-500 group-hover:scale-105"
@@ -442,7 +445,7 @@ export function RestaurantGrid({
               className="max-h-[88vh] w-full max-w-2xl overflow-y-auto rounded-t-3xl border border-[#262626] bg-[#161616] shadow-2xl sm:rounded-3xl"
             >
               <div className="relative h-44 overflow-hidden">
-                <img
+                <Image width={672} height={176}
                   src={activeRestaurant.cover_image}
                   alt={activeRestaurant.name}
                   className="h-full w-full object-cover"
@@ -548,7 +551,7 @@ export function RestaurantGrid({
                       </div>
 
                       <div className="flex shrink-0 flex-col items-center gap-2">
-                        <img
+                        <Image width={80} height={64}
                           src={item.image_url}
                           alt={item.name}
                           className="h-16 w-20 rounded-xl border border-[#262626] object-cover"

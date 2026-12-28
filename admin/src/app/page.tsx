@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   BadgeCheck,
   Bike,
@@ -17,6 +17,7 @@ import {
   Store,
   TrendingDown,
 } from "lucide-react";
+import { createSupabaseBrowserClient } from "@/lib/supabase";
 import { SupabaseAuthCard } from "@/components/SupabaseAuthCard";
 import type {
   AdminOrderRow,
@@ -35,14 +36,7 @@ interface AdminAuthStatus {
   userEmail: string | null;
 }
 
-const NEXT_STATUS: Record<string, string | null> = {
-  new: "accepted",
-  accepted: "preparing",
-  preparing: "ready",
-  ready: "picked_up",
-  picked_up: "delivered",
-  delivered: null,
-};
+import { nextStatus as NEXT_STATUS, paymentLabel, refreshWhileVisible, type KitchenStatus } from "../../../shared/order-flow";
 
 const CUSTOMER_URL =
   process.env.NEXT_PUBLIC_CUSTOMER_URL ?? "http://localhost:3000";
@@ -81,27 +75,44 @@ export default function AdminHomePage() {
     void checkAuth();
   }, [checkAuth]);
 
-  const load = useCallback(async () => {
+  const currentRequest = useRef<AbortController | null>(null);
+  const [syncError, setSyncError] = useState(false);
+  const load = useCallback(async (quiet = false) => {
     if (!authStatus?.authorized) return;
-    setRefreshing(true);
+    if (quiet && currentRequest.current) return;
+    currentRequest.current?.abort();
+    const controller = new AbortController();
+    currentRequest.current = controller;
+    if (!quiet) setRefreshing(true);
     try {
-      const res = await fetch("/api/admin/overview", { cache: "no-store" });
+      const res = await fetch("/api/admin/overview", { cache: "no-store", signal: controller.signal });
       if (res.status === 401 || res.status === 403) {
         await checkAuth();
         return;
       }
+      if (!res.ok) throw new Error("Could not load orders");
       const data = (await res.json()) as AdminOverviewPayload;
+      if (controller.signal.aborted) return;
+      setSyncError(false);
       setOverview(data);
+    } catch {
+      if (!controller.signal.aborted) setSyncError(true);
     } finally {
-      setRefreshing(false);
+      if (currentRequest.current === controller) {
+        currentRequest.current = null;
+        setRefreshing(false);
+      }
     }
   }, [authStatus?.authorized, checkAuth]);
 
   useEffect(() => {
     if (!authStatus?.authorized) return;
     void load();
-    const timer = setInterval(() => void load(), 5000);
-    return () => clearInterval(timer);
+    const stop = refreshWhileVisible(() => void load(true), 5000);
+    return () => {
+      stop();
+      currentRequest.current?.abort();
+    };
   }, [authStatus?.authorized, load]);
 
   async function handlePasscodeSubmit(e: React.FormEvent) {
@@ -131,7 +142,11 @@ export default function AdminHomePage() {
   }
 
   async function handleLockAdmin() {
-    await fetch("/api/admin/auth", { method: "DELETE" });
+    currentRequest.current?.abort();
+    await Promise.all([
+      fetch("/api/admin/auth", { method: "DELETE" }),
+      createSupabaseBrowserClient()?.auth.signOut({ scope: "local" }),
+    ]);
     setOverview(null);
     setActionMessage(null);
     await checkAuth();
@@ -164,7 +179,7 @@ export default function AdminHomePage() {
   }
 
   async function handleOrderAdvance(order: AdminOrderRow) {
-    const nextStatus = NEXT_STATUS[order.status];
+    const nextStatus = NEXT_STATUS[order.status as KitchenStatus];
     if (!nextStatus) return;
     setBusyId(order.id);
     setActionMessage(null);
@@ -292,7 +307,7 @@ export default function AdminHomePage() {
               Admin lock is active (fail-closed). Set{" "}
               <span className="text-[#B8FF3B]">ADMIN_PASSCODE</span> or{" "}
               <span className="text-[#B8FF3B]">ADMIN_EMAILS</span> in{" "}
-              <span className="text-white">E:\b2b\admin\.env.local</span> and
+              <span className="text-white">the admin deployment environment</span> and
               restart the admin server.
             </div>
           )}
@@ -399,13 +414,13 @@ export default function AdminHomePage() {
               Live Supabase Connected (Public RLS Read Mode)
             </p>
             <p className="mt-1 text-amber-100/85">
-              Currently showing public open shops and guest/visible orders. Add{" "}
+              Showing only public shops. Add{" "}
               <code className="rounded bg-black/40 px-1.5 py-0.5 font-mono text-[11px] text-[#B8FF3B]">
                 SUPABASE_SERVICE_ROLE_KEY
               </code>{" "}
               to{" "}
               <code className="rounded bg-black/40 px-1.5 py-0.5 font-mono text-[11px] text-white">
-                E:\b2b\admin\.env.local
+                the admin deployment environment
               </code>{" "}
               and restart the admin server to view offline shops, signed-in
               customer orders, and toggle Verify / Pause across vendor accounts.
@@ -413,6 +428,7 @@ export default function AdminHomePage() {
           </div>
         )}
 
+        {syncError && <p role="alert">Dashboard updates interrupted. Retrying automatically…</p>}
         {actionMessage && (
           <div className="rounded-2xl border border-rose-500/40 bg-rose-950/70 p-3.5 text-xs text-rose-200">
             {actionMessage}
@@ -559,7 +575,7 @@ export default function AdminHomePage() {
           ) : (
             <div className="space-y-2.5">
               {orders.map((o) => {
-                const nextStatus = NEXT_STATUS[o.status];
+                const nextStatus = NEXT_STATUS[o.status as KitchenStatus];
                 return (
                   <div
                     key={o.id}
@@ -586,7 +602,8 @@ export default function AdminHomePage() {
                           .map((it) => `${it.quantity}× ${it.name}`)
                           .join(", ") || "Order items"}{" "}
                         · Total {formatINR(o.grand_total)} (Food{" "}
-                        {formatINR(o.food_total)} + ₹{o.platform_fee} fee)
+                        {formatINR(o.food_total)} + ₹{o.platform_fee} fee + {formatINR(o.delivery_fee)} delivery)
+                        <span className="block text-white">{paymentLabel(o.payment_method, o.payment_status)}</span>
                       </p>
                     </div>
 
@@ -632,7 +649,7 @@ export default function AdminHomePage() {
             <p className="rounded-2xl border border-dashed border-[#262626] bg-[#0D0D0D] p-5 text-xs text-[#A1A1AA]">
               Support tickets contain customer phone numbers and require{" "}
               <code className="font-mono text-white">SUPABASE_SERVICE_ROLE_KEY</code>{" "}
-              in <code className="font-mono text-white">E:\b2b\admin\.env.local</code>{" "}
+              in <code className="font-mono text-white">the admin deployment environment</code>{" "}
               to view and resolve.
             </p>
           ) : supportTickets.length === 0 ? (

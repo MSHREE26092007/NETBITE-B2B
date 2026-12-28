@@ -1,5 +1,7 @@
 "use client";
 
+import Image from "next/image";
+
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
@@ -287,7 +289,7 @@ export function CartDrawer({
                       >
                         <div className="flex min-w-0 items-center gap-2.5">
                           {item.image_url && (
-                            <img
+                            <Image width={80} height={64}
                               src={item.image_url}
                               alt={item.name}
                               className="h-11 w-11 shrink-0 rounded-xl border border-[#262626] bg-[#0D0D0D] object-contain p-1"
@@ -320,6 +322,7 @@ export function CartDrawer({
                             <button
                               type="button"
                               aria-label={`Increase quantity of ${item.name}`}
+                              disabled={quantity >= 20 || item.id === SPEED_UP_MENU_ITEM_ID}
                               onClick={() => onSetQty(item.id, quantity + 1)}
                             >
                               <Plus className="h-3 w-3" />
@@ -379,7 +382,7 @@ export function CartDrawer({
                                   : "border-[#262626] bg-[#0D0D0D]"
                               }`}
                             >
-                              <img
+                              <Image width={100} height={100}
                                 src={side.img}
                                 alt={side.name}
                                 className="mx-auto h-16 w-full object-contain"
@@ -397,6 +400,7 @@ export function CartDrawer({
                                   </span>
                                   <button
                                     type="button"
+                                    disabled={sideQty >= 20}
                                     onClick={(e) =>
                                       handleAddSideCard(
                                         side,
@@ -438,7 +442,7 @@ export function CartDrawer({
                             Make it faster
                           </p>
                           <p className="text-[11px] text-[#A1A1AA]">
-                            Jump the kadai queue (~2 min faster)
+                            Move this order to the priority queue
                           </p>
                         </div>
                       </div>

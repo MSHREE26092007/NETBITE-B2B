@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { receiptIds } from "@/lib/order-access";
 import { createClient } from "@supabase/supabase-js";
 import { getDemoStore, isDemoMode } from "@/lib/demo/data";
 import { formatInvoiceNumber } from "@/lib/invoice";
@@ -107,15 +108,16 @@ export async function GET(req: NextRequest) {
         .order("created_at", { ascending: false })
         .limit(30);
 
-      if (!orderIdQuery && !phoneDigits) {
-        if (!authUserId) {
-          return NextResponse.json({ orders: results.slice(0, 10) });
-        }
+      const receipts = receiptIds(req, "order");
+      if (authUserId && receipts.length) {
+        query = query.or(`customer_id.eq.${authUserId},id.in.(${receipts.join(",")})`);
+      } else if (authUserId) {
         query = query.eq("customer_id", authUserId);
-      } else if (phoneDigits && !orderIdQuery) {
-        query = query.ilike("customer_phone", `%${phoneDigits}`);
+      } else if (receipts.length) {
+        query = query.in("id", receipts);
+      } else {
+        return NextResponse.json({ orders: results.slice(0, 10) });
       }
-
       const { data } = await query;
       const cleanIdQuery = normalizeSuffix(orderIdQuery);
 

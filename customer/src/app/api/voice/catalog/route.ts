@@ -47,7 +47,7 @@ export async function GET() {
   if (supabase) {
     try {
       const [restRes, menuRes] = await Promise.all([
-        supabase.from("restaurants").select("*").eq("is_open", true),
+        supabase.from("restaurants").select("id,name,cuisine,area").eq("is_open", true).eq("is_verified", true),
         supabase.from("menu_items").select("*").eq("is_available", true),
       ]);
 

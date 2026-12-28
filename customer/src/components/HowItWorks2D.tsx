@@ -1,6 +1,7 @@
 "use client";
 
-import { motion } from "framer-motion";
+import { useRef } from "react";
+import { motion, useInView } from "framer-motion";
 import { Bike, ReceiptText, Utensils } from "lucide-react";
 
 const STEPS = [
@@ -34,8 +35,10 @@ const STEPS = [
 const HOVER_SPRING = { type: "spring" as const, stiffness: 420, damping: 22, mass: 0.55 };
 
 export function HowItWorks2D() {
+  const ref = useRef<HTMLElement>(null);
+  const visible = useInView(ref);
   return (
-    <section className="border-b border-[#262626] bg-[#0D0D0D] py-16 sm:py-20">
+    <section ref={ref} data-flow-active={visible} className="border-b border-[#262626] bg-[#0D0D0D] py-16 sm:py-20">
       <div className="mx-auto max-w-7xl px-4 sm:px-6">
         <div className="mb-12 max-w-2xl">
           <motion.span
@@ -69,7 +72,7 @@ export function HowItWorks2D() {
               strokeWidth="2"
             />
             {/* Animated lime dashed flow — strokeDasharray="8 8" (period 16), -32 = exact 2x loop */}
-            <motion.line
+            <line
               x1="150"
               y1="24"
               x2="850"
@@ -77,24 +80,10 @@ export function HowItWorks2D() {
               stroke="#B8FF3B"
               strokeWidth="2.5"
               strokeDasharray="8 8"
-              initial={{ strokeDashoffset: 0 }}
-              animate={{ strokeDashoffset: [0, -32] }}
-              transition={{ repeat: Infinity, duration: 1.2, ease: "linear" }}
+              className="flow-dashes"
             />
             {/* Signal pulse — fades cleanly in & out so loop never snaps abruptly */}
-            <motion.circle
-              cy="24"
-              r="5"
-              fill="#FF5A1F"
-              initial={{ cx: 150, opacity: 0 }}
-              animate={{ cx: [150, 850], opacity: [0, 1, 1, 0] }}
-              transition={{
-                repeat: Infinity,
-                duration: 2.6,
-                ease: "easeInOut",
-                times: [0, 0.08, 0.92, 1],
-              }}
-            />
+            <circle cx="150" cy="24" r="5" fill="#FF5A1F" opacity="0" className="flow-signal" />
           </svg>
 
           {/* Vertical Mobile SVG Animated Dashed Flow — sits strictly behind opaque cards */}
@@ -106,7 +95,7 @@ export function HowItWorks2D() {
             aria-hidden="true"
           >
             <line x1="12" y1="0" x2="12" y2="300" stroke="#262626" strokeWidth="2" />
-            <motion.line
+            <line
               x1="12"
               y1="0"
               x2="12"
@@ -114,9 +103,7 @@ export function HowItWorks2D() {
               stroke="#B8FF3B"
               strokeWidth="2.5"
               strokeDasharray="8 8"
-              initial={{ strokeDashoffset: 0 }}
-              animate={{ strokeDashoffset: [0, -32] }}
-              transition={{ repeat: Infinity, duration: 1.2, ease: "linear" }}
+              className="flow-dashes"
             />
           </svg>
 

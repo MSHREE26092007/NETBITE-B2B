@@ -90,3 +90,14 @@ export function isSameOriginMutation(req: NextRequest): boolean {
   return !origin || origin === req.nextUrl.origin;
 }
 
+
+// Enumerate only signed receipts issued to this browser. A phone number, short
+// code or order ID is a search filter, never a credential.
+export function receiptIds(req: NextRequest, kind: "order" | "ticket") {
+  const prefix = kind === "ticket" ? "ticket-" : "";
+  return req.cookies.getAll()
+    .filter(({ name }) => name.startsWith(ORDER_ACCESS_COOKIE_PREFIX + prefix))
+    .map(({ name }) => name.slice(ORDER_ACCESS_COOKIE_PREFIX.length + prefix.length))
+    .filter(id => /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id) && hasOrderAccess(req, prefix + id))
+    .slice(-50);
+}

@@ -2,7 +2,7 @@ import { configuredDish, kitchenLocation } from "@/lib/kitchen-checkout";
 import { NextRequest, NextResponse } from "next/server";
 import { createServiceClient } from "@/lib/supabase/admin";
 import { createServerSupabase } from "@/lib/supabase/server";
-import { setOrderAccessCookie, isSameOriginMutation } from "@/lib/order-access";
+import { hasOrderAccess, setOrderAccessCookie, isSameOriginMutation } from "@/lib/order-access";
 import { normalizeIndianPhone } from "@/lib/phone";
 import {
   calcCourierFee,
@@ -30,6 +30,7 @@ export async function POST(req: NextRequest) {
       customer_phone?: string;
       delivery_address?: string;
       items?: RequestedItem[];
+      expected_total?: number;
       customer_lat?: number;
       customer_lng?: number;
       payment_method?: "upi_delivery" | "cod";
@@ -77,14 +78,15 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const requestedIds = body.items.map((item) => item.menu_item_id);
+    const requestedIds = body.items.map((item) => item?.menu_item_id);
     if (
+      new Set(requestedIds).size !== requestedIds.length ||
       requestedIds.some((id) => typeof id !== "string") ||
       body.items.some(
         (item) =>
           !Number.isInteger(item.quantity) ||
           item.quantity! < 1 ||
-          item.quantity! > 20,
+          item.quantity! > 20 || (item.menu_item_id === "bb-priority-speed-up" && item.quantity !== 1),
       )
     ) {
       return NextResponse.json(
@@ -161,6 +163,10 @@ export async function POST(req: NextRequest) {
     );
     const deliveryFee = calcCourierFee(distance);
     const grandTotal = foodTotal + NETBITE_FLAT_PLATFORM_FEE + deliveryFee;
+
+    if (body.expected_total != null && Math.round(body.expected_total * 100) !== Math.round(grandTotal * 100)) {
+      return NextResponse.json({ error: "Prices changed. Please review the latest menu and rebuild your cart." }, { status: 409 });
+    }
 
     const serverSupabase = await createServerSupabase();
     const { data: authData } = serverSupabase
@@ -266,4 +272,16 @@ export async function POST(req: NextRequest) {
       { status: 500 },
     );
   }
+}
+
+// Guest history is authorized per order, without exposing guest rows to public clients.
+export async function GET(req: NextRequest) {
+  const ids = req.nextUrl.searchParams.getAll("id").slice(0, 30)
+    .filter(id => /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id) && hasOrderAccess(req, id));
+  const headers = { "Cache-Control": "private, no-store" };
+  if (!ids.length) return NextResponse.json({ orders: [] }, { headers });
+  const { data, error } = await createServiceClient().from("orders")
+    .select("id, status, items, food_total, grand_total, payment_method").in("id", ids);
+  if (error) return NextResponse.json({ error: "Could not refresh history" }, { status: 503, headers });
+  return NextResponse.json({ orders: data }, { headers });
 }

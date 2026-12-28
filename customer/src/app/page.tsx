@@ -1,36 +1,34 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import dynamic from "next/dynamic";
+import { useCallback, useDeferredValue, useEffect, useState } from "react";
 import Link from "next/link";
 import { CartDrawer, type CheckoutCustomerDetails } from "@/components/CartDrawer";
-import { GeminiCravingAssistant } from "@/components/GeminiCravingAssistant";
 import { HeroReceiptFlow } from "@/components/HeroReceiptFlow";
 import { HowItWorks2D } from "@/components/HowItWorks2D";
 import { Navbar } from "@/components/Navbar";
-import { OrderTracker2D } from "@/components/OrderTracker2D";
 import { type CartLine, RestaurantGrid } from "@/components/RestaurantGrid";
 import { SavingsSlider } from "@/components/SavingsSlider";
 import { SnackBuilderSection } from "@/components/SnackBuilderSection";
 import { WhyOrderDirect } from "@/components/WhyOrderDirect";
 import { useVoiceAgent } from "@/components/VoiceAgentProvider";
+import { buildDeliveryOrder } from "@/lib/delivery-order";
 import {
-  calcCourierFee,
-  calcZoneDistanceKm,
-  NETBITE_FLAT_PLATFORM_FEE,
   type NetBiteMenuItem,
   type NetBiteOrder,
   type NetBiteRestaurant,
 } from "@/lib/netbite-data";
 import {
   appendConfiguredItemsToCart,
-  appendWaitItemToOrder,
 } from "@/lib/snack-builder-data";
-import { saveOrderToCustomerHistory } from "@/lib/supabase";
 import {
   useCreateNetBiteOrder,
   useNetBiteRestaurants,
 } from "@/lib/supabase/netbite-hooks";
 import { useNetBiteLocation } from "@/lib/use-netbite-location";
+
+const OrderTracker2D = dynamic(() => import("@/components/OrderTracker2D").then((m) => m.OrderTracker2D));
+const GeminiCravingAssistant = dynamic(() => import("@/components/GeminiCravingAssistant").then((m) => m.GeminiCravingAssistant));
 
 export default function HomePage() {
   const { restaurants, loading: loadingRestaurants } = useNetBiteRestaurants();
@@ -46,12 +44,14 @@ export default function HomePage() {
   } = useNetBiteLocation();
 
   const [craving, setCraving] = useState("");
+  const deferredCraving = useDeferredValue(craving);
   const [cartLines, setCartLines] = useState<CartLine[]>([]);
   const [cartOpen, setCartOpen] = useState(false);
   const [geminiOpen, setGeminiOpen] = useState(false);
   const [activeOrder, setActiveOrder] = useState<NetBiteOrder | null>(null);
   const { registerStorefrontBridge } = useVoiceAgent();
 
+  const openCart = useCallback(() => setCartOpen(true), []);
   const cartCount = cartLines.reduce((sum, l) => sum + l.quantity, 0);
 
   const handleAddItem = useCallback(
@@ -91,77 +91,7 @@ export default function HomePage() {
   const handlePlaceOrder = useCallback(
     async (customer: CheckoutCustomerDetails) => {
       if (cartLines.length === 0) return;
-      const rest = cartLines[0].restaurant;
-      const itemTotal = cartLines.reduce(
-        (s, l) => s + l.item.offline_price * l.quantity,
-        0
-      );
-      const otherItemTotal = cartLines.reduce(
-        (s, l) => s + l.item.other_app_price * l.quantity,
-        0
-      );
-      const qtyTotal = cartLines.reduce((s, l) => s + l.quantity, 0);
-      const distKm = calcZoneDistanceKm(
-        selectedZone.lat,
-        selectedZone.lng,
-        rest.lat,
-        rest.lng
-      );
-      const deliveryFee = calcCourierFee(distKm);
-      const grandTotal = itemTotal + NETBITE_FLAT_PLATFORM_FEE + deliveryFee;
-      const otherAppsTotal = otherItemTotal + qtyTotal * 12 + 45 + deliveryFee;
-
-      const knownAreaMatch = [
-        "Sholinganallur",
-        "Thoraipakkam",
-        "Perungudi",
-        "Kelambakkam",
-        "Vandalur",
-        "Velachery",
-        "Adyar",
-        "Guindy",
-        "OMR",
-      ].find((area) =>
-        customer.deliveryAddress.toLowerCase().includes(area.toLowerCase())
-      );
-      const parsedTail = customer.deliveryAddress
-        .split(",")
-        .map((s) => s.trim())
-        .filter((s) => s.length >= 2 && s.toLowerCase() !== "chennai")
-        .pop();
-      const dropLabel = knownAreaMatch ?? parsedTail ?? selectedZone.label;
-
-      const draftOrder: NetBiteOrder = {
-        id: `NB-${Math.floor(1000 + Math.random() * 9000)}`,
-        user_id: null,
-        restaurant_id: rest.id,
-        restaurant_name: rest.name,
-        zone_label: dropLabel,
-        customer_name: customer.name,
-        customer_phone: customer.phone,
-        delivery_address: customer.deliveryAddress,
-        payment_method: customer.paymentMethod,
-        items: cartLines.map((l) => ({
-          menu_item_id: l.item.id,
-          name: l.item.name,
-          offline_price: l.item.offline_price,
-          other_app_price: l.item.other_app_price,
-          quantity: l.quantity,
-          is_veg: l.item.is_veg,
-        })),
-        item_total: itemTotal,
-        platform_fee: 15,
-        markup_fee: 0,
-        tip_fee: 0,
-        delivery_fee: deliveryFee,
-        grand_total: grandTotal,
-        other_apps_total: otherAppsTotal,
-        savings: Math.max(0, otherAppsTotal - grandTotal),
-        status: "ORDER_CONFIRMED",
-        live_status: "new",
-        created_at: new Date().toISOString(),
-      };
-
+      const draftOrder = buildDeliveryOrder(cartLines, selectedZone, customer);
       const persisted = await submitOrder(draftOrder, {
         ...customer,
         lat: selectedZone.lat,
@@ -174,27 +104,9 @@ export default function HomePage() {
     [cartLines, selectedZone, submitOrder]
   );
 
-  const handleAddWaitItemToOrder = useCallback(
-    (item: {
-      menu_item_id: string;
-      name: string;
-      offline_price: number;
-      other_app_price: number;
-      is_veg: boolean;
-    }) => {
-      setActiveOrder((prev) => {
-        if (!prev) return prev;
-        const updated = appendWaitItemToOrder(prev, item);
-        saveOrderToCustomerHistory(updated);
-        return updated;
-      });
-    },
-    []
-  );
-
   function scrollToExplore() {
     const el = document.getElementById("explore");
-    if (el) el.scrollIntoView({ behavior: "smooth" });
+    el?.scrollIntoView();
   }
 
   useEffect(() => {
@@ -234,7 +146,7 @@ export default function HomePage() {
         onSelectSearchedPlace={selectSearchedPlace}
         onSearchLocations={searchLocations}
         cartCount={cartCount}
-        onOpenCart={() => setCartOpen(true)}
+        onOpenCart={openCart}
       />
 
       <main>
@@ -254,7 +166,7 @@ export default function HomePage() {
 
         <SnackBuilderSection
           onAddConfiguredSnack={handleAddConfiguredSnack}
-          onOpenCart={() => setCartOpen(true)}
+          onOpenCart={openCart}
         />
 
         <SavingsSlider />
@@ -272,12 +184,12 @@ export default function HomePage() {
           onDetectLocation={() => {
             void detectCurrentLocation();
           }}
-          craving={craving}
+          craving={deferredCraving}
           onCravingChange={setCraving}
           cartLines={cartLines}
           onAddItem={handleAddItem}
           onSetQty={handleSetQty}
-          onOpenCart={() => setCartOpen(true)}
+          onOpenCart={openCart}
         />
       </main>
 
@@ -306,13 +218,13 @@ export default function HomePage() {
         onPlaceOrder={handlePlaceOrder}
       />
 
-      <OrderTracker2D
+      {activeOrder && <OrderTracker2D
         order={activeOrder}
         onClose={() => setActiveOrder(null)}
-        onAddOrderItem={handleAddWaitItemToOrder}
-      />
+        onOrderChanged={setActiveOrder}
+      />}
 
-      <GeminiCravingAssistant
+      {geminiOpen && <GeminiCravingAssistant
         open={geminiOpen}
         onClose={() => setGeminiOpen(false)}
         restaurants={restaurants}
@@ -322,7 +234,7 @@ export default function HomePage() {
           setCraving(q);
           scrollToExplore();
         }}
-      />
+      />}
     </div>
   );
 }

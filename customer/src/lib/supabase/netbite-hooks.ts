@@ -1,5 +1,6 @@
 "use client";
-import { kitchenLocation } from "../kitchen-checkout";
+import { refreshWhileVisible } from "../../../../shared/order-flow";
+import { kitchenLocation } from "../kitchen-location";
 
 import { useCallback, useEffect, useState } from "react";
 import {
@@ -241,33 +242,38 @@ export function useNetBiteRestaurants() {
     if (supabase) {
       let cancelled = false;
 
-      const fetchLiveRestaurants = () => {
-        Promise.all([
-          supabase.from("restaurants").select("*").eq("is_open", true),
-          supabase.from("menu_items").select("*").eq("is_available", true),
-        ])
-          .then(([restRes, menuRes]) => {
-            if (cancelled) return;
-            const rows = (restRes.data as DbRestaurant[] | null) ?? [];
-            const items = (menuRes.data as DbMenuItem[] | null) ?? [];
-            const mapped = rows
-              .map((r) =>
-                mapDbRestaurantToStorefront(
-                  r,
-                  items.filter((m) => m.restaurant_id === r.id)
-                )
-              )
-              .filter((r) => r.items.length > 0);
-            setRestaurants(mapped);
-            setSource("supabase");
+      let pending = false;
+      let queued = false;
+      const fetchLiveRestaurants = async () => {
+        if (pending) { queued = true; return; }
+        pending = true;
+        try {
+          const [restRes, menuRes] = await Promise.all([
+            supabase.from("restaurants").select("id,name,cuisine,area,is_open,is_verified").eq("is_open", true).eq("is_verified", true),
+            supabase.from("menu_items").select("id,restaurant_id,name,category,offline_price,is_veg,is_available").eq("is_available", true),
+          ]);
+          if (cancelled || restRes.error || menuRes.error) return;
+          const byKitchen = new Map<string, DbMenuItem[]>();
+          for (const item of menuRes.data) {
+            const list = byKitchen.get(item.restaurant_id) ?? [];
+            list.push(item);
+            byKitchen.set(item.restaurant_id, list);
+          }
+          const mapped = restRes.data.map((r) => mapDbRestaurantToStorefront(
+            r as DbRestaurant, byKitchen.get(r.id) ?? []
+          )).filter(r => r.items.length > 0);
+          setRestaurants(mapped);
+          setSource("supabase");
+        } finally {
+          pending = false;
+          if (!cancelled) {
             setLoading(false);
-          })
-          .catch(() => {
-            if (!cancelled) setLoading(false);
-          });
+            if (queued) { queued = false; void fetchLiveRestaurants(); }
+          }
+        }
       };
-
-      fetchLiveRestaurants();
+      void fetchLiveRestaurants();
+      const stop = refreshWhileVisible(fetchLiveRestaurants, 20000);
 
       const rtChannel = supabase
         .channel("public-storefront-shops")
@@ -285,6 +291,7 @@ export function useNetBiteRestaurants() {
 
       return () => {
         cancelled = true;
+        stop();
         void supabase.removeChannel(rtChannel);
       };
     }
@@ -369,6 +376,13 @@ export function useCreateNetBiteOrder() {
       const persistedOrder: NetBiteOrder = {
         ...order,
         id: savedOrder.id,
+        items: savedOrder.items.map((item, i) => ({
+          ...item, other_app_price: order.items[i]?.other_app_price ?? item.offline_price,
+        })),
+        created_at: savedOrder.created_at,
+        item_total: Number(savedOrder.food_total),
+        grand_total: Number(savedOrder.grand_total),
+        delivery_fee: Number(savedOrder.grand_total) - Number(savedOrder.food_total) - 15,
         customer_name: savedOrder.customer_name,
         customer_phone: savedOrder.customer_phone,
         delivery_address: savedOrder.delivery_address,
@@ -442,8 +456,9 @@ export function useCustomerOrderHistory() {
     window.addEventListener("netbite_history_updated", onBroadcast);
 
     const supabase = createSupabaseBrowserClient();
+    const stop = refreshWhileVisible(refresh, 15000);
     const authSub = supabase?.auth.onAuthStateChange(() => {
-      void refresh();
+      window.setTimeout(refresh, 0);
     }).data.subscription;
 
     const rtChannel = supabase
@@ -462,6 +477,7 @@ export function useCustomerOrderHistory() {
       ch?.close();
       window.removeEventListener("storage", onBroadcast);
       window.removeEventListener("netbite_history_updated", onBroadcast);
+      stop();
       authSub?.unsubscribe();
       if (supabase && rtChannel) {
         void supabase.removeChannel(rtChannel);

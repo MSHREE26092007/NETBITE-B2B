@@ -1,5 +1,6 @@
 "use client";
 
+import { refreshWhileVisible } from "../../../shared/order-flow";
 import { createBrowserClient } from "@supabase/ssr";
 import type { SupabaseClient, User } from "@supabase/supabase-js";
 import { normalizeIndianPhone } from "@/lib/phone";
@@ -73,6 +74,7 @@ export interface DbOrder {
   platform_fee: 15;
   grand_total: number;
   status: PartnerOrderStatus;
+  payment_method?: "upi_delivery" | "cod";
   created_at: string;
 }
 
@@ -967,6 +969,7 @@ export async function insertOrder(input: InsertOrderInput): Promise<{
         customer_phone: input.customer_phone.trim(),
         delivery_address: input.delivery_address.trim(),
         items: input.items,
+        expected_total: verifiedGrandTotal,
         customer_lat: input.customer_lat,
         customer_lng: input.customer_lng,
         payment_method: input.payment_method,
@@ -1177,27 +1180,28 @@ export function subscribeToOrderById(
         }
       });
 
-    const statusPoll = window.setInterval(() => {
-      void fetch(`/api/netbite/orders/${encodeURIComponent(orderId)}`, {
-        cache: "no-store",
-      })
-        .then(async (response) => (response.ok ? response.json() : null))
-        .then((payload) => {
-          const status = payload?.order?.status as PartnerOrderStatus | undefined;
-          if (
-            status &&
-            ["new", "accepted", "preparing", "ready", "picked_up", "delivered", "cancelled"].includes(status)
-          ) {
-            callbacks.onStatusUpdate(status);
-          }
-        })
-        .catch(() => {
-          callbacks.onConnectionChange?.("ERROR");
-        });
-    }, 5000);
-
+    let stopped = false;
+    let polling = false;
+    async function checkStatus() {
+      if (stopped || polling) return;
+      polling = true;
+      try {
+        const response = await fetch(`/api/netbite/orders/${encodeURIComponent(orderId)}`, { cache: "no-store" });
+        if (response.status === 403) return; // signed-in order on a different device uses RLS
+        if (!response.ok) throw new Error("Status unavailable");
+        const payload = await response.json();
+        if (!stopped && payload.order?.status) callbacks.onStatusUpdate(payload.order.status);
+      } catch {
+        if (!stopped) callbacks.onConnectionChange?.("ERROR");
+      } finally {
+        polling = false;
+      }
+    }
+    void checkStatus();
+    const stop = refreshWhileVisible(checkStatus, 5000);
     return () => {
-      window.clearInterval(statusPoll);
+      stopped = true;
+      stop();
       void supabase.removeChannel(channel);
     };
   }
@@ -1328,8 +1332,23 @@ function dbOrderToNetBiteOrder(
     savings: Math.max(0, otherAppsTotal - grandTotal),
     status: mapPartnerStatusToCustomerStage(row.status),
     live_status: row.status,
-    payment_method: "upi_delivery",
+    payment_method: row.payment_method ?? "upi_delivery",
     created_at: row.created_at,
+  };
+}
+
+function refreshStoredOrder(existing: NetBiteOrder, row: DbOrder): NetBiteOrder {
+  const current = dbOrderToNetBiteOrder(row);
+  const changed = existing.grand_total !== current.grand_total;
+  return {
+    ...existing,
+    live_status: row.status,
+    status: current.status,
+    payment_method: row.payment_method ?? existing.payment_method,
+    ...(changed && {
+      items: current.items, item_total: current.item_total, grand_total: current.grand_total,
+      delivery_fee: current.delivery_fee, savings: current.savings, other_apps_total: current.other_apps_total,
+    }),
   };
 }
 
@@ -1383,11 +1402,7 @@ export async function fetchCustomerOrderHistory(): Promise<{
             };
             const existing = mergedMap.get(row.id);
             if (existing) {
-              mergedMap.set(row.id, {
-                ...existing,
-                live_status: row.status,
-                status: mapPartnerStatusToCustomerStage(row.status),
-              });
+              mergedMap.set(row.id, refreshStoredOrder(existing, row));
             } else {
               mergedMap.set(row.id, dbOrderToNetBiteOrder(row));
             }
@@ -1400,20 +1415,14 @@ export async function fetchCustomerOrderHistory(): Promise<{
         UUID_REGEX.test(id)
       );
       if (localUuidIds.length > 0) {
-        const { data: statusRows } = await supabase
-          .from("orders")
-          .select("id, status")
-          .in("id", localUuidIds.slice(0, 30));
-        if (Array.isArray(statusRows)) {
-          for (const s of statusRows as Array<{ id: string; status: PartnerOrderStatus }>) {
-            const existing = mergedMap.get(s.id);
-            if (existing) {
-              mergedMap.set(s.id, {
-                ...existing,
-                live_status: s.status,
-                status: mapPartnerStatusToCustomerStage(s.status),
-              });
-            }
+        const params = new URLSearchParams();
+        for (const id of localUuidIds.slice(0, 30)) params.append("id", id);
+        const res = await fetch(`/api/netbite/orders?${params}`, { cache: "no-store" });
+        if (res.ok) {
+          const { orders } = await res.json();
+          for (const row of orders as DbOrder[]) {
+            const existing = mergedMap.get(row.id);
+            if (existing) mergedMap.set(row.id, refreshStoredOrder(existing, row));
           }
         }
       }

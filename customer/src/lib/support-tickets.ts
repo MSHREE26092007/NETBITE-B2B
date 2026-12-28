@@ -1,5 +1,6 @@
 "use client";
 
+import { refreshWhileVisible } from "../../../shared/order-flow";
 import type { SupportTicketRecord } from "@/lib/support-ticket-types";
 
 const LS_SUPPORT_TICKETS_KEY = "netbite_support_tickets_v1";
@@ -59,6 +60,28 @@ export function subscribeToSupportTickets(
   if (typeof window === "undefined") return () => {};
   const emit = () => onUpdate(getLocalSupportTickets());
   emit();
+  let closed = false;
+  let pending = false;
+  async function refresh() {
+    if (pending) return;
+    pending = true;
+    try {
+      const response = await fetch("/api/support-tickets", { cache: "no-store" });
+      if (!response.ok) return;
+      const { tickets } = await response.json() as { tickets: SupportTicketRecord[] };
+      if (closed) return;
+      const merged = new Map(readLocalTickets().map(t => [t.id, t]));
+      for (const ticket of tickets) merged.set(ticket.id, ticket);
+      const rows = [...merged.values()].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+      onUpdate(rows);
+    } catch {
+      // Keep the local view while disconnected.
+    } finally {
+      pending = false;
+    }
+  }
+  void refresh();
+  const stop = refreshWhileVisible(refresh, 15000);
 
   const ch =
     "BroadcastChannel" in window
@@ -69,6 +92,8 @@ export function subscribeToSupportTickets(
   window.addEventListener("netbite_support_tickets_updated", emit);
 
   return () => {
+    closed = true;
+    stop();
     ch?.removeEventListener("message", emit);
     ch?.close();
     window.removeEventListener("storage", emit);

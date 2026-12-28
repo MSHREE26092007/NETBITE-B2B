@@ -94,3 +94,30 @@ input[type="range"].netbite-slider::-moz-range-thumb {
 .scrollbar-none::-webkit-scrollbar {
   display: none;
 }
+
+@keyframes flow-dash { to { stroke-dashoffset: -32; } }
+@keyframes flow-travel {
+  0% { transform: translateX(0); opacity: 0; }
+  8%, 92% { opacity: 1; }
+  100% { transform: translateX(700px); opacity: 0; }
+}
+@keyframes receipt-nudge { 50% { transform: translateX(3px); } }
+@keyframes steam {
+  from { transform: translateY(8px) scaleX(.8); opacity: 0; }
+  45% { opacity: .6; }
+  to { transform: translateY(-28px) scaleX(1.5); opacity: 0; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-flow-active="true"] .flow-dashes { animation: flow-dash 1.2s linear infinite; }
+  [data-flow-active="true"] .flow-signal { animation: flow-travel 2.6s ease-in-out infinite; }
+  .receipt-arrow { animation: receipt-nudge 1.4s ease-in-out infinite; }
+  .plate-steam { animation: steam 2.2s ease-in-out infinite both; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after {
+    transition-duration: 0s !important;
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}

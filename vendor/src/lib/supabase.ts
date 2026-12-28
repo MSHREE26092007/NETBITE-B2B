@@ -1,5 +1,6 @@
 "use client";
 
+import { previousStatus } from "../../../shared/order-flow";
 import { createBrowserClient } from "@supabase/ssr";
 import type { SupabaseClient, User } from "@supabase/supabase-js";
 import { normalizeIndianPhone } from "@/lib/phone";
@@ -615,9 +616,11 @@ export async function createPartnerRestaurantWithMenu(
       .select("id, role")
       .eq("auth_id", userData.user.id)
       .maybeSingle();
-    if (profileError) throw new Error(profileError.message);
-    let ownerId = existingProfile?.id;
-    if (!existingProfile) {
+    // The original schema links restaurants directly to auth.users.
+    const directOwner = profileError?.code === "PGRST205" || profileError?.code === "42P01";
+    if (profileError && !directOwner) throw new Error(profileError.message);
+    let ownerId = existingProfile?.id ?? userData.user.id;
+    if (!directOwner && !existingProfile) {
       const { data: profile, error: createProfileError } = await supabase
         .from("users")
         .insert({
@@ -632,7 +635,7 @@ export async function createPartnerRestaurantWithMenu(
         .single();
       if (createProfileError) throw new Error(createProfileError.message);
       ownerId = profile.id;
-    } else if (existingProfile.role === "customer") {
+    } else if (existingProfile?.role === "customer") {
       const { error: roleError } = await supabase
         .from("users")
         .update({ role: "partner" })
@@ -942,13 +945,17 @@ export async function updateOrderStatus(
   const supabase = createSupabaseBrowserClient();
 
   if (supabase) {
+    const previous = previousStatus(status);
+    if (!previous) throw new Error("Invalid order transition.");
     const { data, error } = await supabase
       .from("orders")
       .update({ status })
       .eq("id", orderId)
+      .eq("status", previous)
       .select()
-      .single();
+      .maybeSingle();
     if (error) throw new Error(error.message);
+    if (!data) throw new Error("This order has changed. Check its latest status.");
     return { ...(data as DbOrder), platform_fee: 15 };
   }
 

@@ -10,9 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import {
-  FunctionResponseScheduling,
-  GoogleGenAI,
-  Modality,
+  type FunctionResponseScheduling,
   type LiveServerMessage,
   type Session,
 } from "@google/genai";
@@ -26,9 +24,8 @@ import { MicStreamer, PcmAudioPlayer } from "@/lib/voice-audio";
 import {
   GEMINI_LIVE_MODEL,
   type VoicePresetName,
-} from "@/lib/voice-agent-config";
+} from "@/lib/voice-presets";
 import {
-  executeVoiceTool,
   type VoiceActionCard,
 } from "@/lib/voice-tools";
 import { fetchCustomerOrderHistory } from "@/lib/supabase";
@@ -344,7 +341,11 @@ export function VoiceAgentProvider({ children }: { children: ReactNode }) {
 
       try {
         const bridge = bridgeRef.current;
-        const { orders: localOrders } = await fetchCustomerOrderHistory();
+        const [{ orders: localOrders }, sdk, { executeVoiceTool }] = await Promise.all([
+          fetchCustomerOrderHistory(),
+          import("@google/genai"),
+          import("@/lib/voice-tools"),
+        ]);
 
         const zustandCart = useCart.getState();
         const cartSummary =
@@ -401,7 +402,7 @@ export function VoiceAgentProvider({ children }: { children: ReactNode }) {
         micRef.current = mic;
         await mic.start();
 
-        const ai = new GoogleGenAI({
+        const ai = new sdk.GoogleGenAI({
           apiKey: tokenJson.token,
           httpOptions: { apiVersion: "v1beta" },
         });
@@ -411,7 +412,7 @@ export function VoiceAgentProvider({ children }: { children: ReactNode }) {
         const session = await ai.live.connect({
           model: connectModel,
           config: {
-            responseModalities: [Modality.AUDIO],
+            responseModalities: [sdk.Modality.AUDIO],
             sessionResumption: {},
           },
           callbacks: {
@@ -546,7 +547,7 @@ export function VoiceAgentProvider({ children }: { children: ReactNode }) {
                         id: fc.id,
                         name: fc.name,
                         response: result,
-                        scheduling: FunctionResponseScheduling.WHEN_IDLE,
+                        scheduling: sdk.FunctionResponseScheduling.WHEN_IDLE,
                       });
                     }
                   }

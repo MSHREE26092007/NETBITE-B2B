@@ -25,7 +25,7 @@ export interface InvoiceData {
   customerName: string;
   customerPhone: string;
   deliveryAddress: string;
-  paymentMethod: "upi_delivery" | "cod";
+  paymentMethod: "upi_delivery" | "cod" | "razorpay" | null;
   items: InvoiceLineItem[];
   foodTotal: number;
   platformFee: number;
@@ -59,7 +59,7 @@ export function buildInvoiceFromNetBiteOrder(order: NetBiteOrder): InvoiceData {
     customerName: order.customer_name?.trim() || "NetBite Customer",
     customerPhone: order.customer_phone?.trim() || "—",
     deliveryAddress: order.delivery_address?.trim() || `${order.zone_label}, Chennai`,
-    paymentMethod: order.payment_method ?? "upi_delivery",
+    paymentMethod: order.payment_method ?? null,
     items: order.items.map((it) => ({
       menu_item_id: it.menu_item_id,
       name: it.name,
@@ -74,6 +74,12 @@ export function buildInvoiceFromNetBiteOrder(order: NetBiteOrder): InvoiceData {
     otherAppsTotal: Number(order.other_apps_total),
     savings: Number(order.savings),
   };
+}
+
+export function invoicePayment(method: InvoiceData["paymentMethod"]) {
+  if (method === "cod") return "Cash on Delivery";
+  if (method === "upi_delivery") return "UPI on Delivery";
+  return method === "razorpay" ? "Razorpay" : "Unspecified";
 }
 
 export function buildInvoiceFromDbOrder(
@@ -107,7 +113,7 @@ export function buildInvoiceFromDbOrder(
     customerName: order.customer_name,
     customerPhone: order.customer_phone,
     deliveryAddress: order.delivery_address,
-    paymentMethod: "upi_delivery",
+    paymentMethod: order.payment_method ?? null,
     items,
     foodTotal,
     platformFee,
@@ -149,7 +155,7 @@ export function formatInvoicePlainText(inv: InvoiceData): string {
     `DELIVER TO:`,
     `${inv.customerName} (${inv.customerPhone})`,
     `${inv.deliveryAddress}`,
-    `Payment    : ${inv.paymentMethod === "cod" ? "Cash on Delivery" : "UPI QR on Delivery (0% Fee)"}`,
+    `Payment    : ${invoicePayment(inv.paymentMethod)}`,
     `----------------------------------------`,
     `ITEMS (EXACT COUNTER MENU RATES):`,
     ...inv.items.map(
@@ -176,10 +182,7 @@ export function buildPrintableInvoiceHtml(inv: InvoiceData): string {
     dateStyle: "medium",
     timeStyle: "short",
   });
-  const payLabel =
-    inv.paymentMethod === "cod"
-      ? "Cash on Delivery"
-      : "UPI QR on Delivery (0% Commission)";
+  const payLabel = invoicePayment(inv.paymentMethod);
 
   const itemRows = inv.items
     .map(

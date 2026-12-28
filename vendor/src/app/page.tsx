@@ -1,6 +1,7 @@
 "use client";
 
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { paymentLabel, refreshWhileVisible } from "../../../shared/order-flow";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
@@ -222,66 +223,103 @@ function PartnerDashboardInner() {
 
   const isAuthenticated = supabaseConfigured ? Boolean(authUserEmail) : !demoLocked;
 
-  const loadDashboard = useCallback(async () => {
+  const revision = useRef(0);
+  const polling = useRef(false);
+  const knownOrders = useRef(new Set<string>());
+  const loadDashboard = useCallback(async (quiet = false) => {
+    if (quiet && (polling.current || !isAuthenticated)) return;
+    const request = ++revision.current;
     if (!isAuthenticated) {
       setLoadingData(false);
       return;
     }
-    setLoadingData(true);
-    setActionError(null);
+    if (quiet) polling.current = true;
+    else {
+      setLoadingData(true);
+      setActionError(null);
+    }
     try {
       const data = await fetchPartnerDashboardData(selectedRestaurantId);
+      if (revision.current !== request) return;
+      if (quiet && data.orders.some(o => o.status === "new" && !knownOrders.current.has(o.id))) {
+        playKitchenChime();
+      }
+      knownOrders.current = new Set(data.orders.map(o => o.id));
       setRestaurants(data.restaurants);
       setActiveRestaurant(data.activeRestaurant);
       setMenuItems(data.menuItems);
       setOrders(data.orders);
     } catch (err) {
-      setActionError(
+      if (revision.current === request) setActionError(
         err instanceof Error ? err.message : "Failed to load kitchen dashboard."
       );
     } finally {
-      setLoadingData(false);
+      if (quiet) polling.current = false;
+      else setLoadingData(false);
     }
-  }, [isAuthenticated, selectedRestaurantId]);
+  }, [isAuthenticated, selectedRestaurantId, playKitchenChime]);
 
   useEffect(() => {
-    if (!checkingAuth) {
-      void loadDashboard();
+    if (checkingAuth) return;
+    if (!isAuthenticated) {
+      setOrders([]);
+      setRestaurants([]);
+      setActiveRestaurant(null);
+      setMenuItems([]);
+      return;
     }
-  }, [checkingAuth, loadDashboard]);
+    void loadDashboard();
+    return () => { revision.current++; };
+  }, [checkingAuth, isAuthenticated, loadDashboard, authUserEmail]);
+
+  useEffect(() => {
+    if (checkingAuth || loadingData || !isAuthenticated || !supabaseConfigured ||
+        updatingOrderId || addingDish || togglingOpen) return;
+    return refreshWhileVisible(() => void loadDashboard(true),
+      realtimeState === "SUBSCRIBED" ? 20000 : 5000);
+  }, [checkingAuth, loadingData, isAuthenticated, supabaseConfigured, updatingOrderId,
+    addingDish, togglingOpen, realtimeState, loadDashboard]);
 
   // Supabase Realtime Subscription on `orders` filtered by `restaurant_id`
   useEffect(() => {
     const restId = activeRestaurant?.id;
-    if (!isAuthenticated || !restId) return;
+    if (!isAuthenticated || !restId || loadingData) return;
 
     setRealtimeState("CONNECTING");
     const unsubscribe = subscribeToRestaurantOrders(restId, {
-      onConnectionChange: (state) => setRealtimeState(state),
+      onConnectionChange: (state) => {
+        setRealtimeState(state);
+        if (state === "SUBSCRIBED") void loadDashboard(true);
+      },
       onNewOrder: (incoming) => {
+        revision.current++;
+        if (!knownOrders.current.has(incoming.id)) playKitchenChime();
+        knownOrders.current.add(incoming.id);
         setOrders((prev) => {
           if (prev.some((o) => o.id === incoming.id)) {
             return prev.map((o) => (o.id === incoming.id ? incoming : o));
           }
           return [incoming, ...prev];
         });
-        playKitchenChime();
       },
       onOrderUpdated: (updated) => {
-        setOrders((prev) =>
-          prev.map((o) => (o.id === updated.id ? updated : o))
-        );
+        revision.current++;
+        knownOrders.current.add(updated.id);
+        setOrders((prev) => prev.some(o => o.id === updated.id)
+          ? prev.map((o) => (o.id === updated.id ? updated : o))
+          : [updated, ...prev]);
       },
     });
 
     return () => {
       unsubscribe();
     };
-  }, [activeRestaurant?.id, isAuthenticated, playKitchenChime]);
+  }, [activeRestaurant?.id, isAuthenticated, playKitchenChime, loadDashboard, loadingData]);
 
   async function handleToggleOpen() {
     if (!activeRestaurant) return;
     const next = !activeRestaurant.is_open;
+    revision.current++;
     setTogglingOpen(true);
     setActiveRestaurant({ ...activeRestaurant, is_open: next });
     try {
@@ -316,6 +354,7 @@ function PartnerDashboardInner() {
     orderId: string,
     nextStatus: PartnerOrderStatus
   ) {
+    revision.current++;
     setUpdatingOrderId(orderId);
     setActionError(null);
     // Optimistic state update
@@ -337,13 +376,14 @@ function PartnerDashboardInner() {
       setActionError(
         err instanceof Error ? err.message : "Failed to update order status."
       );
-      await loadDashboard();
+      await loadDashboard(true);
     } finally {
       setUpdatingOrderId(null);
     }
   }
 
   async function handleMarkPaymentCollected(orderId: string) {
+    revision.current++;
     setUpdatingOrderId(orderId);
     setActionError(null);
     try {
@@ -357,13 +397,14 @@ function PartnerDashboardInner() {
       setActionError(
         err instanceof Error ? err.message : "Failed to reconcile payment."
       );
-      await loadDashboard();
+      await loadDashboard(true);
     } finally {
       setUpdatingOrderId(null);
     }
   }
 
   async function handleToggleStock(item: DbMenuItem) {
+    revision.current++;
     const next = !item.is_available;
     setMenuItems((prev) =>
       prev.map((m) => (m.id === item.id ? { ...m, is_available: next } : m))
@@ -386,6 +427,7 @@ function PartnerDashboardInner() {
     const price = Number(newDishPrice);
     if (!newDishName.trim() || !Number.isFinite(price) || price <= 0) return;
 
+    revision.current++;
     setAddingDish(true);
     try {
       const created = await addPartnerMenuItem({
@@ -496,7 +538,8 @@ function PartnerDashboardInner() {
     );
   }
 
-  const newOrders = orders.filter((o) => o.status === "new");
+  const priority = (o: DbOrder) => Number(o.items?.some(i => i.menu_item_id === "bb-priority-speed-up"));
+  const newOrders = orders.filter((o) => o.status === "new").sort((a, b) => priority(b) - priority(a));
   const activeKitchenOrders = orders.filter((o) =>
     ["accepted", "preparing", "ready", "picked_up"].includes(o.status)
   );
@@ -1057,7 +1100,8 @@ function OrderTicketCard({
             ₹{order.food_total}
           </div>
           <div className="text-[10px] text-[#A1A1AA]">
-            Direct Food Payout (Total paid ₹{order.grand_total})
+            Food payout · Order total ₹{order.grand_total}
+            <span className="block">{paymentLabel(order.payment_method, order.payment_status)}</span>
           </div>
         </div>
       </div>
