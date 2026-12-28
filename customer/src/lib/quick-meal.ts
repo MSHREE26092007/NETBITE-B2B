@@ -1,4 +1,4 @@
-import { calcZoneDistanceKm, NETBITE_FLAT_PLATFORM_FEE, type ChennaiZone, type NetBiteRestaurant } from "./netbite-data";
+import { calcCourierFee, calcZoneDistanceKm, NETBITE_FLAT_PLATFORM_FEE, type ChennaiZone, type NetBiteRestaurant } from "./netbite-data";
 
 export const QUICK_PROMPTS = [
   "Vegetarian dishes under ₹150 near me",
@@ -18,6 +18,12 @@ export interface Recommendation {
 // Use exact catalog data for simple requests. Leave open-ended questions to Gemini.
 export function quickMeal(query: string, restaurants: NetBiteRestaurant[], zone: ChennaiZone) {
   const text = query.trim().toLowerCase().replace(/[?.!]$/, "");
+  if (/^(?:what(?: is|’s|'s| are)|how much (?:is|are|do you charge for)) (?:the |your |netbite['’]s )?(?:flat )?(?:platform|delivery|courier|service) (?:fees?|charges?|costs?)(?: (?:for|per|on) (?:one |an? )?order)?$/.test(text)) {
+    return {
+      reply: `The platform fee is ₹${NETBITE_FLAT_PLATFORM_FEE} per order. Delivery starts at ₹${calcCourierFee(0)} for up to 2 km and varies by distance. Your cart shows the full bill before you confirm.`,
+      recommendations: [] as Recommendation[],
+    };
+  }
   const estimate = text.match(/^how much (?:could|do) i save(?: vs swiggy)? on a ₹(\d{1,6}) (?:food bill|order)$/);
   if (estimate) {
     const food = Number(estimate[1]);

@@ -83,7 +83,7 @@ export async function POST(req: NextRequest) {
         "NetBite rules: exact dine-in counter prices (0% markup), flat Rs 15 platform fee, at-cost bike courier from Rs 25, Rs 0 forced tips. " +
         "CRITICAL: ONLY recommend shops and items that appear verbatim in the provided Live Catalog below. " +
         "If the catalog says NO SHOPS LIVE YET, state clearly that no shops are published in this Chennai zone yet and return recommendations: []. " +
-        "Do NOT invent restaurants, prices, or IDs.",
+        "Return at most three recommendations and a brief reply. Never invent restaurants, prices, or IDs.",
       input: `Customer Zone: ${zoneLabel}\nCustomer Question: ${query}\n\nLive Catalog:\n${catalogText}`,
       schema: {
         type: "object",

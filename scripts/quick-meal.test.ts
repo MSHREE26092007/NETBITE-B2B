@@ -24,3 +24,9 @@ test("budget boundaries are explicit and custom questions remain available for G
   assert.equal(answer("Best pure veg dishes under ₹150 near me")?.recommendations[0].itemId, "one");
   assert.equal(answer("Which of these items should we share?"), null);
 });
+
+test("fee questions use NetBite billing constants without any AI service", () => {
+  assert.match(answer("What is the flat platform fee for one order?")!.reply, /₹15.*₹25/);
+  assert.match(answer("How much is delivery charge?")!.reply, /₹25/);
+  assert.equal(answer("Can I get a platform fee refund?"), null);
+});

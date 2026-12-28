@@ -1,6 +1,6 @@
 import { GoogleGenAI } from "@google/genai";
 
-export const GEMINI_MODEL = "gemini-4-hydrogen";
+export const GEMINI_MODEL = process.env.GEMINI_MEAL_MODEL?.trim() || "gemini-flash-lite-latest";
 
 export function getGeminiApiKey(): string | null {
   const key = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "").trim();
@@ -38,6 +38,7 @@ export async function runGeminiJson<T>(params: {
     const interaction = await ai.interactions.create({
       model: GEMINI_MODEL,
       system_instruction: params.systemInstruction,
+      generation_config: { max_output_tokens: 800 },
       input: params.input,
       response_format: {
         type: "text",
